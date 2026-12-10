@@ -1,0 +1,27 @@
+[project]
+name = "tela-spark"
+version = "0.5.1"
+description = "Run MiniMax H3 FL2VA and Ref2VA in ComfyUI with Tela, use acceleration LoRAs, and refine upscaled video latents in a second pass."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+    "Environment :: GPU :: NVIDIA CUDA",
+]
+
+[project.urls]
+Repository = "https://github.com/ottocheng/Tela-Spark"
+
+[tool.comfy]
+PublisherId = "tela-spark"
+DisplayName = "Tela-Spark"
+
+# Without this, pytest walks up and adopts the host ComfyUI install's pytest.ini, making
+# /home/.../comfyui the rootdir. It then tries to import this folder's __init__.py as a top-level
+# module, and the plugin's relative imports fail with "attempted relative import with no known
+# parent package" — every test errors at collection. Pinning the rootdir here keeps the suite
+# runnable on any machine, cloned or in place inside custom_nodes.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["tela", ".runtime", "assets", "js", "tela-spark-patch", "example_workflow"]

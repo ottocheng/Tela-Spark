@@ -1,0 +1,1869 @@
+{
+ "id": "84079a79-3080-4835-af92-abfafe155a0f",
+ "revision": 0,
+ "last_node_id": 21,
+ "last_link_id": 32,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "LoadImage",
+   "pos": [
+    469.1925837320574,
+    180.5337918660287
+   ],
+   "size": [
+    320,
+    314
+   ],
+   "flags": {},
+   "order": 0,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "image",
+     "name": "image",
+     "type": "COMBO",
+     "widget": {
+      "name": "image"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "choose file to upload",
+     "name": "upload",
+     "type": "IMAGEUPLOAD",
+     "widget": {
+      "name": "upload"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "IMAGE",
+     "name": "IMAGE",
+     "type": "IMAGE",
+     "links": [
+      26
+     ]
+    },
+    {
+     "localized_name": "MASK",
+     "name": "MASK",
+     "type": "MASK",
+     "links": []
+    }
+   ],
+   "title": "Ref Image 1",
+   "properties": {
+    "Node name for S&R": "LoadImage"
+   },
+   "widgets_values": [
+    "reference_image.png",
+    "image"
+   ],
+   "widgets_values_named": {
+    "image": "reference_image.png",
+    "upload": "image"
+   },
+   "color": "#322",
+   "bgcolor": "#533"
+  },
+  {
+   "id": 4,
+   "type": "TelaSparkAddLoRA",
+   "pos": [
+    825.6445780726712,
+    183.78757116196553
+   ],
+   "size": [
+    380,
+    130
+   ],
+   "flags": {},
+   "order": 1,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "stack",
+     "name": "stack",
+     "shape": 7,
+     "type": "TELA_SPARK_LORA_STACK",
+     "link": null
+    },
+    {
+     "localized_name": "lora",
+     "name": "lora",
+     "type": "COMBO",
+     "widget": {
+      "name": "lora"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "strength",
+     "name": "strength",
+     "type": "FLOAT",
+     "widget": {
+      "name": "strength"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "apply_mode",
+     "name": "apply_mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "apply_mode"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "stack",
+     "name": "stack",
+     "type": "TELA_SPARK_LORA_STACK",
+     "links": [
+      25
+     ]
+    }
+   ],
+   "title": "Turbo LoRA",
+   "properties": {
+    "Node name for S&R": "TelaSparkAddLoRA"
+   },
+   "widgets_values": [
+    "minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+    1,
+    "branch"
+   ],
+   "widgets_values_named": {
+    "lora": "minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+    "strength": 1,
+    "apply_mode": "branch"
+   },
+   "color": "#322",
+   "bgcolor": "#533"
+  },
+  {
+   "id": 5,
+   "type": "ResolutionSelector",
+   "pos": [
+    101.39654143369359,
+    176.77861317051648
+   ],
+   "size": [
+    330,
+    150
+   ],
+   "flags": {},
+   "order": 2,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "aspect_ratio",
+     "name": "aspect_ratio",
+     "type": "COMBO",
+     "widget": {
+      "name": "aspect_ratio"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "megapixels",
+     "name": "megapixels",
+     "type": "FLOAT",
+     "widget": {
+      "name": "megapixels"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "multiple",
+     "name": "multiple",
+     "type": "INT",
+     "widget": {
+      "name": "multiple"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "preview",
+     "name": "preview",
+     "shape": 7,
+     "type": "RESOLUTION_PREVIEW",
+     "widget": {
+      "name": "preview"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "width",
+     "name": "width",
+     "type": "INT",
+     "links": [
+      1
+     ]
+    },
+    {
+     "localized_name": "height",
+     "name": "height",
+     "type": "INT",
+     "links": [
+      2
+     ]
+    }
+   ],
+   "title": "Size",
+   "properties": {
+    "Node name for S&R": "ResolutionSelector"
+   },
+   "widgets_values": [
+    "16:9 (Widescreen)",
+    2,
+    32
+   ],
+   "widgets_values_named": {
+    "aspect_ratio": "16:9 (Widescreen)",
+    "megapixels": 2,
+    "multiple": 32
+   },
+   "color": "#322",
+   "bgcolor": "#533"
+  },
+  {
+   "id": 6,
+   "type": "PrimitiveFloat",
+   "pos": [
+    100.60407731886107,
+    398.55492895999
+   ],
+   "size": [
+    330,
+    90
+   ],
+   "flags": {},
+   "order": 3,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "value",
+     "name": "value",
+     "type": "FLOAT",
+     "widget": {
+      "name": "value"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "FLOAT",
+     "name": "FLOAT",
+     "type": "FLOAT",
+     "links": [
+      3
+     ]
+    }
+   ],
+   "title": "Duration",
+   "properties": {
+    "Node name for S&R": "PrimitiveFloat"
+   },
+   "widgets_values": [
+    3.5
+   ],
+   "widgets_values_named": {
+    "value": 3.5
+   },
+   "color": "#322",
+   "bgcolor": "#533"
+  },
+  {
+   "id": 7,
+   "type": "ComfyMathExpression",
+   "pos": [
+    101.29935243847825,
+    545.6796299169279
+   ],
+   "size": [
+    330,
+    150
+   ],
+   "flags": {},
+   "order": 7,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "a",
+     "name": "values.a",
+     "type": "FLOAT,INT,BOOLEAN",
+     "link": 3
+    },
+    {
+     "localized_name": "b",
+     "name": "values.b",
+     "shape": 7,
+     "type": "FLOAT,INT,BOOLEAN",
+     "link": null
+    },
+    {
+     "localized_name": "expression",
+     "name": "expression",
+     "type": "STRING",
+     "widget": {
+      "name": "expression"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "FLOAT",
+     "name": "FLOAT",
+     "type": "FLOAT",
+     "links": []
+    },
+    {
+     "localized_name": "INT",
+     "name": "INT",
+     "type": "INT",
+     "links": [
+      4
+     ]
+    },
+    {
+     "localized_name": "BOOL",
+     "name": "BOOL",
+     "type": "BOOLEAN",
+     "links": []
+    }
+   ],
+   "title": "Duration→Frames",
+   "properties": {
+    "Node name for S&R": "ComfyMathExpression"
+   },
+   "widgets_values": [
+    "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
+   ],
+   "widgets_values_named": {
+    "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
+   }
+  },
+  {
+   "id": 8,
+   "type": "EmptyMiniMaxH3LatentAV",
+   "pos": [
+    821.7794464937238,
+    368.91017881746797
+   ],
+   "size": [
+    380,
+    110
+   ],
+   "flags": {},
+   "order": 10,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "width",
+     "name": "width",
+     "type": "INT",
+     "widget": {
+      "name": "width"
+     },
+     "link": 1
+    },
+    {
+     "localized_name": "height",
+     "name": "height",
+     "type": "INT",
+     "widget": {
+      "name": "height"
+     },
+     "link": 2
+    },
+    {
+     "localized_name": "length",
+     "name": "length",
+     "type": "INT",
+     "widget": {
+      "name": "length"
+     },
+     "link": 4
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "LATENT",
+     "name": "LATENT",
+     "type": "LATENT",
+     "links": [
+      23
+     ]
+    }
+   ],
+   "title": "Latent",
+   "properties": {
+    "Node name for S&R": "EmptyMiniMaxH3LatentAV"
+   },
+   "widgets_values": [
+    1344,
+    768,
+    124
+   ],
+   "widgets_values_named": {
+    "width": 1344,
+    "height": 768,
+    "length": 124
+   }
+  },
+  {
+   "id": 9,
+   "type": "PrimitiveStringMultiline",
+   "pos": [
+    473.07510304842833,
+    736.3280536910687
+   ],
+   "size": [
+    315.0575090589152,
+    321.910079986717
+   ],
+   "flags": {},
+   "order": 4,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "value",
+     "name": "value",
+     "type": "STRING",
+     "widget": {
+      "name": "value"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "STRING",
+     "name": "STRING",
+     "type": "STRING",
+     "links": [
+      24
+     ]
+    }
+   ],
+   "title": "Prompt",
+   "properties": {
+    "Node name for S&R": "PrimitiveStringMultiline"
+   },
+   "widgets_values": [
+    "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 3.75-second mark of the target video.\n\nintegrated_multimodal_description: [Shot 1, 0.00-3.75s] The video opens on exactly <Picture 1>: the character stands behind a light wooden workbench in a bright hardware workshop, facing the camera, her face and upper body filling the centre of the frame, her hands flat on the bench. She looks straight into the lens and says <d>[English] \"This entire video is rendered with Tela in ComfyUI.\"</d> Her head and shoulders move naturally with the words and her mouth shapes match them. As she finishes the sentence her mouth closes on a warm smile, her right hand rises from the bench into a small friendly wave at shoulder height and her left hand stays flat on the bench, and the shot arrives at exactly <Picture 2> on the final frame. The workbench, the small white desktop robotic arm on the bench to her right, the shelving with parts drawers and the pegboard of tools behind her stay where they are for the whole shot. The camera holds at chest height and drifts very slightly, keeping her face centred. Even soft daylight from a large window on the left, warm neutral colour, clean uncluttered composition.\n\noverall_soundscape:\nQuiet workshop ambience: the faint hum of a laptop fan and the soft whirr of the small robotic arm in the background. The speaker's clear voice carries the single sentence; the room tone and the soft whirr continue under it and for the last half second after it.\n\nnon_diegetic_music:\nA light, curious, minimal electronic bed with soft plucked synth notes and a gentle steady pulse, warm and unhurried, kept low under the voice."
+   ],
+   "widgets_values_named": {
+    "value": "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 3.75-second mark of the target video.\n\nintegrated_multimodal_description: [Shot 1, 0.00-3.75s] The video opens on exactly <Picture 1>: the character stands behind a light wooden workbench in a bright hardware workshop, facing the camera, her face and upper body filling the centre of the frame, her hands flat on the bench. She looks straight into the lens and says <d>[English] \"This entire video is rendered with Tela in ComfyUI.\"</d> Her head and shoulders move naturally with the words and her mouth shapes match them. As she finishes the sentence her mouth closes on a warm smile, her right hand rises from the bench into a small friendly wave at shoulder height and her left hand stays flat on the bench, and the shot arrives at exactly <Picture 2> on the final frame. The workbench, the small white desktop robotic arm on the bench to her right, the shelving with parts drawers and the pegboard of tools behind her stay where they are for the whole shot. The camera holds at chest height and drifts very slightly, keeping her face centred. Even soft daylight from a large window on the left, warm neutral colour, clean uncluttered composition.\n\noverall_soundscape:\nQuiet workshop ambience: the faint hum of a laptop fan and the soft whirr of the small robotic arm in the background. The speaker's clear voice carries the single sentence; the room tone and the soft whirr continue under it and for the last half second after it.\n\nnon_diegetic_music:\nA light, curious, minimal electronic bed with soft plucked synth notes and a gentle steady pulse, warm and unhurried, kept low under the voice."
+   },
+   "color": "#322",
+   "bgcolor": "#533"
+  },
+  {
+   "id": 11,
+   "type": "CreateVideo",
+   "pos": [
+    1790.6657060440643,
+    188.64950251909835
+   ],
+   "size": [
+    233.95199144217008,
+    190.00004714825334
+   ],
+   "flags": {},
+   "order": 14,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "link": 16
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "shape": 7,
+     "type": "AUDIO",
+     "link": 17
+    },
+    {
+     "localized_name": "fps",
+     "name": "fps",
+     "type": "FLOAT",
+     "widget": {
+      "name": "fps"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "bit_depth",
+     "name": "bit_depth",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "bit_depth"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "color_space",
+     "name": "color_space",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "color_space"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "chroma_subsampling",
+     "name": "chroma_subsampling",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "chroma_subsampling"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "codec",
+     "name": "codec",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "codec"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "VIDEO",
+     "name": "VIDEO",
+     "type": "VIDEO",
+     "links": [
+      19
+     ]
+    }
+   ],
+   "title": "Encode",
+   "properties": {
+    "Node name for S&R": "CreateVideo"
+   },
+   "widgets_values": [
+    24,
+    8,
+    "sRGB",
+    "auto",
+    "none"
+   ],
+   "widgets_values_named": {
+    "fps": 24,
+    "bit_depth": 8,
+    "color_space": "sRGB",
+    "chroma_subsampling": "auto",
+    "codec": "none"
+   }
+  },
+  {
+   "id": 12,
+   "type": "SaveVideo",
+   "pos": [
+    2187.045789776123,
+    186.21230156216058
+   ],
+   "size": [
+    516.3229988194942,
+    383.92385472677415
+   ],
+   "flags": {},
+   "order": 15,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "video",
+     "name": "video",
+     "type": "VIDEO",
+     "link": 19
+    },
+    {
+     "localized_name": "filename_prefix",
+     "name": "filename_prefix",
+     "type": "STRING",
+     "widget": {
+      "name": "filename_prefix"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "format",
+     "name": "format",
+     "type": "COMFY_DYNAMICCOMBO_V3",
+     "widget": {
+      "name": "format"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "codec",
+     "name": "format.codec",
+     "type": "COMFY_DYNAMICCOMBO_V3",
+     "widget": {
+      "name": "format.codec"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "codec",
+     "name": "codec",
+     "shape": 7,
+     "type": "COMFY_DYNAMICCOMBO_V3",
+     "widget": {
+      "name": "codec"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "video",
+     "name": "video",
+     "type": "VIDEO",
+     "links": []
+    }
+   ],
+   "title": "Save",
+   "properties": {
+    "Node name for S&R": "SaveVideo"
+   },
+   "widgets_values": [
+    "video/Tela",
+    "auto",
+    "auto",
+    "auto"
+   ],
+   "widgets_values_named": {
+    "filename_prefix": "video/Tela",
+    "format": "auto",
+    "format.codec": "auto",
+    "codec": "auto"
+   }
+  },
+  {
+   "id": 14,
+   "type": "TelaSparkMotionContextCanvasLatent",
+   "pos": [
+    827.4106469149008,
+    712.8590666946458
+   ],
+   "size": [
+    380,
+    226
+   ],
+   "flags": {},
+   "order": 8,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "latent_path",
+     "name": "latent_path",
+     "type": "STRING",
+     "widget": {
+      "name": "latent_path"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "frames",
+     "name": "frames",
+     "type": "INT",
+     "widget": {
+      "name": "frames"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "tail_frames",
+     "name": "tail_frames",
+     "type": "INT",
+     "widget": {
+      "name": "tail_frames"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "enabled",
+     "name": "enabled",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "enabled"
+     },
+     "link": 20
+    },
+    {
+     "localized_name": "geiru_drop",
+     "name": "geiru_drop",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "geiru_drop"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "canvas_latent_path",
+     "name": "canvas_latent_path",
+     "type": "STRING",
+     "links": [
+      27
+     ]
+    }
+   ],
+   "title": "MC: Build canvas latent",
+   "properties": {
+    "Node name for S&R": "TelaSparkMotionContextCanvas"
+   },
+   "widgets_values": [
+    "",
+    90,
+    22,
+    true,
+    true
+   ],
+   "widgets_values_named": {
+    "video_path": "",
+    "frames": 90,
+    "tail_frames": 22,
+    "enabled": true,
+    "fill": "mean",
+    "latent_path": "",
+    "geiru_drop": true,
+    "gain": 1
+   }
+  },
+  {
+   "id": 15,
+   "type": "TelaSparkMotionContextMask",
+   "pos": [
+    825.5864842354749,
+    1054.0582293740724
+   ],
+   "size": [
+    380,
+    110
+   ],
+   "flags": {},
+   "order": 9,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "frames",
+     "name": "frames",
+     "type": "INT",
+     "widget": {
+      "name": "frames"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "pin_frames",
+     "name": "pin_frames",
+     "type": "INT",
+     "widget": {
+      "name": "pin_frames"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "enabled",
+     "name": "enabled",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "enabled"
+     },
+     "link": 21
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "mask_path",
+     "name": "mask_path",
+     "type": "STRING",
+     "links": [
+      28
+     ]
+    }
+   ],
+   "title": "MC Mask",
+   "properties": {
+    "Node name for S&R": "TelaSparkMotionContextMask"
+   },
+   "widgets_values": [
+    90,
+    22,
+    true
+   ],
+   "widgets_values_named": {
+    "frames": 90,
+    "pin_frames": 22,
+    "enabled": true
+   }
+  },
+  {
+   "id": 16,
+   "type": "TelaSparkMotionContextTrim",
+   "pos": [
+    1788.1836486277964,
+    428.95004079661027
+   ],
+   "size": [
+    380,
+    130
+   ],
+   "flags": {},
+   "order": 13,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "link": 29
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "shape": 7,
+     "type": "AUDIO",
+     "link": 30
+    },
+    {
+     "localized_name": "trim_frames",
+     "name": "trim_frames",
+     "type": "INT",
+     "widget": {
+      "name": "trim_frames"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "enabled",
+     "name": "enabled",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "enabled"
+     },
+     "link": 22
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      16
+     ]
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": [
+      17
+     ]
+    }
+   ],
+   "title": "MC Trim",
+   "properties": {
+    "Node name for S&R": "TelaSparkMotionContextTrim"
+   },
+   "widgets_values": [
+    22,
+    true
+   ],
+   "widgets_values_named": {
+    "trim_frames": 22,
+    "enabled": true
+   }
+  },
+  {
+   "id": 17,
+   "type": "TelaSparkMotionContextSaveLatent",
+   "pos": [
+    1788.1537443215764,
+    609.2954355334529
+   ],
+   "size": [
+    380,
+    150
+   ],
+   "flags": {},
+   "order": 12,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "latent",
+     "name": "latent",
+     "type": "LATENT",
+     "link": 31
+    },
+    {
+     "localized_name": "filename_prefix",
+     "name": "filename_prefix",
+     "type": "STRING",
+     "widget": {
+      "name": "filename_prefix"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "latent_path",
+     "name": "latent_path",
+     "type": "STRING",
+     "links": []
+    }
+   ],
+   "title": "MC Save",
+   "properties": {
+    "Node name for S&R": "TelaSparkMotionContextSaveFrames"
+   },
+   "widgets_values": [
+    "tela_mc/latent"
+   ],
+   "widgets_values_named": {
+    "filename_prefix": "tela_mc/latent"
+   }
+  },
+  {
+   "id": 19,
+   "type": "PrimitiveBoolean",
+   "pos": [
+    834.4904914125084,
+    575.786698273593
+   ],
+   "size": [
+    300,
+    90
+   ],
+   "flags": {},
+   "order": 5,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "value",
+     "name": "value",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "value"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "BOOLEAN",
+     "name": "BOOLEAN",
+     "type": "BOOLEAN",
+     "slot_index": 0,
+     "links": [
+      20,
+      21,
+      22
+     ]
+    }
+   ],
+   "title": "Motion Context",
+   "properties": {
+    "Node name for S&R": "PrimitiveBoolean"
+   },
+   "widgets_values": [
+    false
+   ],
+   "widgets_values_named": {
+    "value": false
+   },
+   "color": "#322",
+   "bgcolor": "#533"
+  },
+  {
+   "id": 20,
+   "type": "TelaSparkFL2VASampler",
+   "pos": [
+    1246.8090766123012,
+    181.9390645694745
+   ],
+   "size": [
+    499.865196994617,
+    698
+   ],
+   "flags": {},
+   "order": 11,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "h3_latent",
+     "name": "samples",
+     "type": "LATENT",
+     "link": 23
+    },
+    {
+     "localized_name": "prompt",
+     "name": "prompt",
+     "shape": 7,
+     "type": "STRING",
+     "link": 24
+    },
+    {
+     "localized_name": "lora_stack",
+     "name": "lora_stack",
+     "shape": 7,
+     "type": "TELA_SPARK_LORA_STACK",
+     "link": 25
+    },
+    {
+     "localized_name": "first_frame",
+     "name": "first_frame",
+     "shape": 7,
+     "type": "IMAGE",
+     "link": 26
+    },
+    {
+     "localized_name": "last_frame",
+     "name": "last_frame",
+     "shape": 7,
+     "type": "IMAGE",
+     "link": 32
+    },
+    {
+     "localized_name": "source_audio",
+     "name": "source_audio",
+     "shape": 7,
+     "type": "AUDIO",
+     "link": null
+    },
+    {
+     "localized_name": "canvas",
+     "name": "canvas",
+     "shape": 7,
+     "type": "STRING",
+     "link": null
+    },
+    {
+     "localized_name": "canvas_latent",
+     "name": "canvas_latent",
+     "shape": 7,
+     "type": "STRING",
+     "link": 27
+    },
+    {
+     "localized_name": "mask",
+     "name": "mask",
+     "shape": 7,
+     "type": "STRING",
+     "link": 28
+    },
+    {
+     "localized_name": "model",
+     "name": "checkpoint",
+     "type": "COMBO",
+     "widget": {
+      "name": "checkpoint"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "text_encoder",
+     "name": "text_encoder",
+     "type": "COMBO",
+     "widget": {
+      "name": "text_encoder"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "video_vae",
+     "name": "video_vae",
+     "type": "COMBO",
+     "widget": {
+      "name": "video_vae"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "audio_vae",
+     "name": "audio_vae",
+     "type": "COMBO",
+     "widget": {
+      "name": "audio_vae"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "start_from",
+     "name": "start_from",
+     "type": "COMBO",
+     "widget": {
+      "name": "start_from"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "sampler",
+     "name": "sampler",
+     "type": "COMBO",
+     "widget": {
+      "name": "sampler"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "steps",
+     "name": "steps",
+     "type": "INT",
+     "widget": {
+      "name": "steps"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "denoise",
+     "name": "denoise",
+     "type": "FLOAT",
+     "widget": {
+      "name": "denoise"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "seed",
+     "name": "seed",
+     "type": "INT",
+     "widget": {
+      "name": "seed"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "vram_budget",
+     "name": "vram_budget",
+     "type": "COMBO",
+     "widget": {
+      "name": "vram_budget"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "video_shift",
+     "name": "video_shift",
+     "type": "FLOAT",
+     "widget": {
+      "name": "video_shift"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "attention",
+     "name": "attention",
+     "type": "COMBO",
+     "widget": {
+      "name": "attention"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "sparse_attention",
+     "name": "sparse_attention",
+     "type": "COMBO",
+     "widget": {
+      "name": "sparse_attention"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "spark",
+     "name": "spark",
+     "type": "COMBO",
+     "widget": {
+      "name": "spark"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "spark_tau",
+     "name": "spark_tau",
+     "type": "FLOAT",
+     "widget": {
+      "name": "spark_tau"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "spark_warmup",
+     "name": "spark_warmup",
+     "type": "FLOAT",
+     "widget": {
+      "name": "spark_warmup"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "spark_min_rows",
+     "name": "spark_min_rows",
+     "type": "INT",
+     "widget": {
+      "name": "spark_min_rows"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "spark_topk",
+     "name": "spark_topk",
+     "type": "FLOAT",
+     "widget": {
+      "name": "spark_topk"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "qkv_chunk",
+     "name": "qkv_chunk",
+     "type": "COMBO",
+     "widget": {
+      "name": "qkv_chunk"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "refmod",
+     "name": "refmod",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "refmod"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "gpu_limit",
+     "name": "gpu_limit",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "gpu_limit"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "preload_codecs",
+     "name": "preload_codecs",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "preload_codecs"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "cfg",
+     "name": "cfg",
+     "shape": 7,
+     "type": "FLOAT",
+     "widget": {
+      "name": "cfg"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "prompt_neg",
+     "name": "prompt_neg",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "prompt_neg"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "facefix",
+     "name": "facefix",
+     "shape": 7,
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "facefix"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "diff_diffusion",
+     "name": "diff_diffusion",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "diff_diffusion"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "remake",
+     "name": "remake",
+     "shape": 7,
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "remake"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "keyframe_until",
+     "name": "keyframe_until",
+     "shape": 7,
+     "type": "FLOAT",
+     "widget": {
+      "name": "keyframe_until"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "cuda_graph",
+     "name": "cuda_graph",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "cuda_graph"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "pins",
+     "name": "pins",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "pins"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "canvas_strength",
+     "name": "canvas_strength",
+     "shape": 7,
+     "type": "FLOAT",
+     "widget": {
+      "name": "canvas_strength"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "ref_mask",
+     "name": "ref_mask",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "ref_mask"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "dwd_adapter",
+     "name": "dwd_adapter",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "dwd_adapter"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "window_frames",
+     "name": "window_frames",
+     "shape": 7,
+     "type": "INT",
+     "widget": {
+      "name": "window_frames"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "window_overlap",
+     "name": "window_overlap",
+     "shape": 7,
+     "type": "INT",
+     "widget": {
+      "name": "window_overlap"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "window_rope",
+     "name": "window_rope",
+     "shape": 7,
+     "type": "COMBO",
+     "widget": {
+      "name": "window_rope"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "vae_tileshare",
+     "name": "vae_tileshare",
+     "shape": 7,
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "vae_tileshare"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "force_single_pass",
+     "name": "force_single_pass",
+     "shape": 7,
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "force_single_pass"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "video_latent",
+     "name": "video_latent",
+     "type": "LATENT",
+     "links": [
+      31
+     ]
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": [
+      30
+     ]
+    },
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      29
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "TelaSparkFL2VASampler"
+   },
+   "widgets_values": [
+    "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    "minimax_h3_video_vae_int8_convrot.safetensors",
+    "minimax_h3_audio_vae_fp32.safetensors",
+    "empty latent",
+    "euler",
+    4,
+    1,
+    66,
+    "randomize",
+    "auto",
+    12,
+    "auto",
+    "fp8",
+    "on",
+    1.3,
+    0.2,
+    12288,
+    0.2,
+    "auto",
+    "",
+    "auto",
+    "auto",
+    0,
+    "",
+    false,
+    "auto",
+    false,
+    0,
+    "auto",
+    "",
+    1,
+    "",
+    "",
+    0,
+    0,
+    "local",
+    false,
+    false
+   ],
+   "widgets_values_named": {
+    "checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "text_encoder": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+    "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+    "start_from": "empty latent",
+    "sampler": "euler",
+    "steps": 4,
+    "denoise": 1,
+    "seed": 66,
+    "control_after_generate": "randomize",
+    "vram_budget": "auto",
+    "video_shift": 12,
+    "attention": "auto",
+    "sparse_attention": "fp8",
+    "spark": "on",
+    "spark_tau": 1.3,
+    "spark_warmup": 0.2,
+    "spark_min_rows": 12288,
+    "spark_topk": 0.2,
+    "qkv_chunk": "auto",
+    "refmod": "",
+    "gpu_limit": "auto",
+    "preload_codecs": "auto",
+    "cfg": 0,
+    "prompt_neg": "",
+    "facefix": false,
+    "diff_diffusion": "auto",
+    "remake": false,
+    "keyframe_until": 0,
+    "cuda_graph": "auto",
+    "pins": "",
+    "canvas_strength": 1,
+    "ref_mask": "",
+    "dwd_adapter": "",
+    "window_frames": 0,
+    "window_overlap": 0,
+    "window_rope": "local",
+    "vae_tileshare": false,
+    "force_single_pass": false
+   },
+   "color": "#232",
+   "bgcolor": "#353"
+  },
+  {
+   "id": 21,
+   "type": "LoadImage",
+   "pos": [
+    469.1925837320574,
+    610.5337918660287
+   ],
+   "size": [
+    320,
+    314
+   ],
+   "flags": {},
+   "order": 6,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "image",
+     "name": "image",
+     "type": "COMBO",
+     "widget": {
+      "name": "image"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "choose file to upload",
+     "name": "upload",
+     "type": "IMAGEUPLOAD",
+     "widget": {
+      "name": "upload"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "IMAGE",
+     "name": "IMAGE",
+     "type": "IMAGE",
+     "links": [
+      32
+     ]
+    },
+    {
+     "localized_name": "MASK",
+     "name": "MASK",
+     "type": "MASK",
+     "links": null
+    }
+   ],
+   "title": "Last Frame",
+   "properties": {
+    "Node name for S&R": "LoadImage"
+   },
+   "widgets_values": [
+    "reference_last_frame.png",
+    "image"
+   ],
+   "widgets_values_named": {
+    "image": "reference_last_frame.png",
+    "upload": "image"
+   },
+   "color": "#322",
+   "bgcolor": "#533"
+  }
+ ],
+ "links": [
+  [
+   1,
+   5,
+   0,
+   8,
+   0,
+   "INT"
+  ],
+  [
+   2,
+   5,
+   1,
+   8,
+   1,
+   "INT"
+  ],
+  [
+   4,
+   7,
+   1,
+   8,
+   2,
+   "INT"
+  ],
+  [
+   16,
+   16,
+   0,
+   11,
+   0,
+   "IMAGE"
+  ],
+  [
+   17,
+   16,
+   1,
+   11,
+   1,
+   "AUDIO"
+  ],
+  [
+   20,
+   19,
+   0,
+   14,
+   3,
+   "BOOLEAN"
+  ],
+  [
+   21,
+   19,
+   0,
+   15,
+   2,
+   "BOOLEAN"
+  ],
+  [
+   22,
+   19,
+   0,
+   16,
+   3,
+   "BOOLEAN"
+  ],
+  [
+   23,
+   8,
+   0,
+   20,
+   0,
+   "LATENT"
+  ],
+  [
+   24,
+   9,
+   0,
+   20,
+   1,
+   "STRING"
+  ],
+  [
+   25,
+   4,
+   0,
+   20,
+   2,
+   "TELA_SPARK_LORA_STACK"
+  ],
+  [
+   26,
+   1,
+   0,
+   20,
+   3,
+   "IMAGE"
+  ],
+  [
+   27,
+   14,
+   0,
+   20,
+   7,
+   "STRING"
+  ],
+  [
+   28,
+   15,
+   0,
+   20,
+   8,
+   "STRING"
+  ],
+  [
+   29,
+   20,
+   2,
+   16,
+   0,
+   "IMAGE"
+  ],
+  [
+   30,
+   20,
+   1,
+   16,
+   1,
+   "AUDIO"
+  ],
+  [
+   31,
+   20,
+   0,
+   17,
+   0,
+   "LATENT"
+  ],
+  [
+   32,
+   21,
+   0,
+   20,
+   4,
+   "IMAGE"
+  ],
+  [
+   3,
+   6,
+   0,
+   7,
+   0,
+   "FLOAT"
+  ],
+  [
+   19,
+   11,
+   0,
+   12,
+   0,
+   "VIDEO"
+  ]
+ ],
+ "groups": [
+  {
+   "id": 1,
+   "title": "Geometry",
+   "bounding": [
+    85.86394573991367,
+    107.04446245281336,
+    360.25646076806663,
+    608.4506997530789
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  },
+  {
+   "id": 2,
+   "title": "Reference",
+   "bounding": [
+    456,
+    106,
+    345.92087558730145,
+    969.360894178993
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  },
+  {
+   "id": 3,
+   "title": "LoRA and Latent",
+   "bounding": [
+    810.9567790296089,
+    108.40898264521938,
+    407.20753588516754,
+    380.38935406698556
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  },
+  {
+   "id": 4,
+   "title": "Motion Context",
+   "bounding": [
+    813.6199770584415,
+    502.613552340578,
+    404.2013498952118,
+    715.3377011744235
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  },
+  {
+   "id": 5,
+   "title": "Generate",
+   "bounding": [
+    1231.3811459902915,
+    109.78266504794368,
+    530.9598254336124,
+    1402.3225740131577
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  },
+  {
+   "id": 6,
+   "title": "Output",
+   "bounding": [
+    1775.940526618227,
+    110.19824653823748,
+    951.3490155659056,
+    664.7718301435407
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  }
+ ],
+ "config": {},
+ "extra": {
+  "ds": {
+   "scale": 0.9,
+   "offset": [
+    416,
+    110
+   ]
+  }
+ },
+ "version": 0.4
+}

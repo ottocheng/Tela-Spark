@@ -1,0 +1,1142 @@
+diff --git a/native/include/h3/engine.h b/native/include/h3/engine.h
+index 6771128..9bd3beb 100644
+--- a/native/include/h3/engine.h
++++ b/native/include/h3/engine.h
+@@ -25,7 +25,7 @@ extern "C" {
+ #endif
+ 
+ #define H3_VERSION "0.5.1"
+-#define H3_ABI_VERSION 4u
++#define H3_ABI_VERSION 5u
+ 
+ typedef struct h3_engine h3_engine;
+ 
+@@ -36,6 +36,12 @@ typedef struct h3_picture {
+   double megapixels;  // 0 = default (output pixel area or sheet_megapixels)
+ } h3_picture;
+ 
++// One standalone reference audio (<Audio 1..N>), PCM [audio_samples, audio_channels].
++typedef struct h3_audio {
++  const float* audio;
++  int audio_samples, audio_rate, audio_channels;
++} h3_audio;
++
+ typedef struct h3_video {
+   const uint8_t* rgb;
+   int frames, width, height;
+@@ -65,6 +71,11 @@ typedef struct {
+   float cfg_scale;         // <= 1.0 disables CFG (default 0)
+   const struct h3_video* guides;
+   int guide_count;
++  // ABI 5. Optional list of standalone reference audios (<Audio 1..N>). audio_count == 0 keeps
++  // the single `audio` field above as the only standalone audio, so ABI 2 and 4 callers are
++  // unaffected: those fields are read only when this count is non-zero.
++  const struct h3_audio* audios;
++  int audio_count;
+ } h3_inputs;
+ 
+ // Engine-owned until the next h3_render or h3_close.
+diff --git a/native/src/kernels/attn/spark/reblock.cu b/native/src/kernels/attn/spark/reblock.cu
+index ce3c59d..4ce10ed 100644
+--- a/native/src/kernels/attn/spark/reblock.cu
++++ b/native/src/kernels/attn/spark/reblock.cu
+@@ -25,7 +25,25 @@ constexpr int landmarks = 32;
+ constexpr int fanout = 16;
+ constexpr int directions = fanout - 1;
+ constexpr int max_node_rows = 4096;
+-constexpr int max_node_rows_unsupervised = 8192;
++// Was 8192, and briefly 16384 — see the note below. This is the static structural bound: the
++// per-node row count the reblock planner sorts. It is NOT the binding limit; the device's
++// shared memory is, and max_rows_for_smem() derives that at run time.
++constexpr int max_node_rows_unsupervised = 16384;
++// The level kernel's shared-memory request grows with `rows`: level_layout() ends with
++//   l.tag = l.ids + rows * sizeof(int);   l.forced = l.tag + rows;
++// so total smem is ~constant + 5*rows. At 8192 rows that is 78 KB; at 12416 it is 98.9 KB;
++// at 16384 it is 118 KB. GB10's opt-in limit (cudaDevAttrMaxSharedMemoryPerBlockOptin) is 99 KB,
++// so requesting 118 KB makes cudaFuncSetAttribute return "invalid argument" and the render dies.
++//
++// An earlier version of this file claimed the opposite — that level_layout "skips the
++// `padded * sizeof(Key)` term for unsupervised nodes above 512 rows, so the level kernel's smem
++// stays ~18 KB whether a node holds 8192 or 32768 rows". That was wrong: the tag/forced terms
++// scale with rows. Raising the bound to 16384 to unlock 2K Spark therefore broke every layout
++// whose level>=1 node exceeded ~12416 rows, which is why a 328-frame 1088x1920 render crashed
++// while 158/209/260 passed.
++//
++// The bound is now derived from the device rather than guessed, and the planner checks it before
++// choosing Spark, so an oversized layout falls back to dense instead of aborting the render.
+ constexpr int route_smem_max_tokens = 90000;
+ constexpr int big_level_threads = 1024, small_level_threads = 256, tiny_level_threads = 128;
+ constexpr int root_threads = 1024;
+@@ -787,6 +805,32 @@ __host__ __device__ inline LevelLayout level_layout(int rows, int max_children,
+   return l;
+ }
+ 
++// Largest node the level kernel can actually launch on this device. The kernel asks for
++// level_layout(rows, ...).total bytes of dynamic shared memory, and that grows ~5 bytes per row,
++// so the real bound is set by cudaDevAttrMaxSharedMemoryPerBlockOptin — 99 KB on GB10, which caps
++// an unsupervised node at 12416 rows. Deriving it here keeps the guard honest on any device
++// instead of trusting a constant that was wrong for this one.
++//
++// Returns 0 when the device cannot be queried, which the caller reads as "no device bound known"
++// and falls back to the static limit.
++int max_rows_for_smem(int max_children, bool has_teacher) {
++  static const int optin = [] {
++    int device = 0, bytes = 0;
++    if (cudaGetDevice(&device) != cudaSuccess ||
++        cudaDeviceGetAttribute(&bytes, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) != cudaSuccess || bytes <= 0)
++      return 0;
++    return bytes;
++  }();
++  if (optin <= 0) return 0;
++  int low = 1, high = max_node_rows_unsupervised;
++  while (low < high) {
++    const int mid = low + (high - low + 1) / 2;
++    if (level_layout(mid, max_children, has_teacher).total <= std::size_t(optin)) low = mid;
++    else high = mid - 1;
++  }
++  return low;
++}
++
+ template <int Threads>
+ __global__ void __launch_bounds__(Threads, Threads == tiny_level_threads ? 3 : 1) level_kernel(const __nv_bfloat16* kp, std::int32_t* perm, const std::int32_t* teacher,
+                                                         float* scores, float* margin, int tokens, int leaves, int level,
+@@ -978,9 +1022,17 @@ void check_call(const Source& src, const Domain& domain) {
+ void launch_level(const __nv_bfloat16* kp, std::int32_t* perm, const std::int32_t* teacher, float* scores, float* margin, int tokens,
+                   int leaves, int level, const Level& shape, int h0, int g_heads, Quant quant, cudaStream_t stream) {
+   const int rows = shape.max_leaves * leaf;
+-  const int limit = teacher ? max_node_rows : max_node_rows_unsupervised;
++  const int static_limit = teacher ? max_node_rows : max_node_rows_unsupervised;
++  const int device_limit = max_rows_for_smem(shape.max_children, teacher != nullptr);
++  const int limit = device_limit > 0 ? std::min(static_limit, device_limit) : static_limit;
+   if (rows > limit) throw std::runtime_error("reblock: a node of " + std::to_string(rows) + " rows at level " + std::to_string(level) + " is over the " + std::to_string(limit) + " the planner sorts");
+   const std::size_t bytes = level_layout(rows, shape.max_children, teacher != nullptr).total;
++  int optin = 0, device = 0;
++  if (cudaGetDevice(&device) == cudaSuccess &&
++      cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) == cudaSuccess && optin > 0 &&
++      bytes > std::size_t(optin))
++    throw std::runtime_error("reblock: level " + std::to_string(level) + " needs " + std::to_string(bytes) + " bytes of shared memory for a " +
++                             std::to_string(rows) + "-row node, over this device's " + std::to_string(optin));
+   const dim3 grid(1u << (4 * level), g_heads);
+   if (rows > 512 && teacher) {
+     ptx::configure_smem<level_kernel<big_level_threads>>(int(bytes));
+@@ -1016,6 +1068,23 @@ std::vector<std::int32_t> hilbert_samples(std::array<int, 3> grid) {
+ 
+ std::size_t reblock_bytes(int video_tokens, int heads) { return carve(video_tokens, heads).total; }
+ 
++// The tree is built from `leaves = video_tokens / leaf`, so the node sizes are known before any
++// launch. Mirrors run_reblock's loop: level 0 goes to root_kernel, only level >= 1 goes to
++// launch_level, so the largest of levels[1..] is what must fit.
++bool reblock_fits_device(int video_tokens) {
++  int device = 0, optin = 0;
++  if (cudaGetDevice(&device) != cudaSuccess ||
++      cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) != cudaSuccess || optin <= 0)
++    return true;  // cannot tell; leave the decision to launch_level's own guard
++  std::vector<Level> levels;
++  walk(video_tokens / leaf, 0, levels);
++  for (std::size_t level = 1; level < levels.size(); ++level) {
++    const int rows = levels[level].max_leaves * leaf;
++    if (level_layout(rows, levels[level].max_children, false).total > std::size_t(optin)) return false;
++  }
++  return true;
++}
++
+ void fit_factor(const Source& src, const Domain& domain, __nv_bfloat16* factor, cudaStream_t stream) {
+   check_call(src, domain);
+   const std::size_t bytes = (head_dim * gram_stride + 32 * head_dim) * sizeof(float);
+diff --git a/native/src/kernels/attn/spark/reblock.h b/native/src/kernels/attn/spark/reblock.h
+index 1ec8544..0f15230 100644
+--- a/native/src/kernels/attn/spark/reblock.h
++++ b/native/src/kernels/attn/spark/reblock.h
+@@ -22,6 +22,11 @@ std::vector<std::int32_t> hilbert_samples(std::array<int, 3> grid);
+ 
+ std::size_t reblock_bytes(int video_tokens, int heads);
+ 
++// True when every node the reblock tree builds for `video_tokens` fits this device's shared
++// memory. The planner calls this BEFORE choosing Spark, so an oversized layout takes the dense
++// path instead of reaching launch_level() and aborting the whole render.
++bool reblock_fits_device(int video_tokens);
++
+ void fit_factor(const Source& src, const Domain& domain, __nv_bfloat16* factor, cudaStream_t stream);
+ 
+ void reblock(const Source& src, const Domain& domain, const __nv_bfloat16* factor, void* scratch, std::int32_t* query_permutation,
+diff --git a/native/src/lora/lora.h b/native/src/lora/lora.h
+index a65ed3f..8d5a78a 100644
+--- a/native/src/lora/lora.h
++++ b/native/src/lora/lora.h
+@@ -75,10 +75,19 @@ struct StackEntry {
+   bool swap_up_halves = false;
+ };
+ 
++// A "<key>.diff_b" tensor from a DiT adapter LoRA: a full-rank additive bias for the target
++// Linear's bias. Stored alongside the LoRA factors because it is not a low-rank factor.
++struct DiffBEntry {
++  std::size_t file_idx = 0;
++  std::string stem;   // raw key, without the ".diff_b" suffix
++};
++
+ struct Stack {
+   std::vector<File> files;
+   std::vector<Safetensors> maps;
+   std::unordered_map<std::string, std::vector<StackEntry>> by_target;
++  // target key -> the "<key>.diff_b" bias overrides that target it (DiT adapter LoRAs)
++  std::unordered_map<std::string, std::vector<DiffBEntry>> diff_b;
+   Stack() = default;
+   Stack(const Stack&) = delete;
+   Stack& operator=(const Stack&) = delete;
+@@ -100,6 +109,10 @@ std::vector<Factors> read_factors(const Stack& stack, Apply apply, std::string_v
+                                   cudaStream_t stream);
+ std::vector<HostFactors> read_host(const Stack& stack, Apply apply, std::string_view key);
+ 
++// Read every "<key>.diff_b" override for this target into `bias` (float, `rows` long), scaled by
++// each file's strength and added in file order. Returns the number of overrides applied.
++int apply_diff_b(const Stack& stack, std::string_view key, float* bias, int rows);
++
+ void fold(float* w, int rows, int cols, std::span<const Factors> factors, cudaStream_t stream);
+ std::uint32_t seed_of(std::string_view key);
+ 
+diff --git a/native/src/lora/stack.cpp b/native/src/lora/stack.cpp
+index fd043da..e2646e8 100644
+--- a/native/src/lora/stack.cpp
++++ b/native/src/lora/stack.cpp
+@@ -20,6 +20,11 @@ struct SuffixPair {
+ };
+ constexpr SuffixPair suffix_pairs[] = {{".lora_A.weight", ".lora_B.weight"}, {".lora_down.weight", ".lora_up.weight"}};
+ constexpr std::string_view alpha_suffix = ".alpha", dm_prefix = "diffusion_model.", kohya_prefix = "lora_unet_";
++// A DiT adapter LoRA (e.g. lightx2v's MiniMax-H3 "fusion" turbo LoRA) carries a full-rank bias
++// override per adaln_proj, named "<key>.diff_b". It is neither a LoRA factor nor an overlay
++// tensor, so it used to reach the "is not <key>.lora_A/..." throw and abort the whole load.
++// It is recorded per target key and applied where the bias is uploaded.
++constexpr std::string_view diff_b_suffix = ".diff_b";
+ 
+ std::string shape_text(const TensorView& v) {
+   std::string s = "[";
+@@ -199,9 +204,24 @@ Stack open(std::span<const File> files, std::span<const Linear> linears, KeyPoli
+       const std::string_view sv(name);
+       const ClassifiedTensor ct = classify_tensor_suffix(sv);
+       if (ct.kind == TensorKind::none) {
++        // A DiT adapter LoRA's "<key>.diff_b" is a full-rank bias override for the target Linear.
++        // Record it against the target key; the bias loader applies it. Anything else that is not
++        // an overlay tensor is still a hard error.
++        if (sv.ends_with(diff_b_suffix)) {
++          const std::string_view raw_key = sv.substr(0, sv.size() - diff_b_suffix.size());
++          const Linear* target = find_linear(by_key, strip_prefixes(raw_key));
++          if (!target && policy.alias) {
++            if (const std::optional<Alias> alias = policy.alias(strip_prefixes(raw_key))) target = find_linear(by_key, alias->target_key);
++          }
++          if (!target)
++            throw std::runtime_error(file.path.string() + ": tensor '" + name + "' (key '" +
++                                     std::string(raw_key) + "') names no linear of the model");
++          stack.diff_b[target->key].push_back({file_idx, std::string(raw_key)});
++          continue;
++        }
+         if (is_overlay_tensor(sv, policy, by_key)) continue;
+         throw std::runtime_error(file.path.string() + ": tensor '" + name +
+-                                 "' is not <key>.lora_A/.lora_B.weight, <key>.lora_down/.lora_up.weight or <key>.alpha");
++                                 "' is not <key>.lora_A/.lora_B.weight, <key>.lora_down/.lora_up.weight, <key>.alpha or <key>.diff_b");
+       }
+       const std::string_view raw_key = sv.substr(0, sv.size() - ct.suffix.size());
+       const std::string_view canonical = strip_prefixes(raw_key);
+@@ -264,6 +284,42 @@ std::vector<HostFactors> read_host(const Stack& stack, Apply apply, std::string_
+   return out;
+ }
+ 
++namespace {
++
++// Resolve a target key the way for_each_factor does: exact, then "diffusion_model."-prefixed.
++const std::vector<DiffBEntry>* find_diff_b(const Stack& stack, std::string_view key) {
++  auto it = stack.diff_b.find(std::string(key));
++  if (it == stack.diff_b.end() && !key.starts_with(dm_prefix))
++    it = stack.diff_b.find(std::string(dm_prefix) + std::string(key));
++  return it == stack.diff_b.end() ? nullptr : &it->second;
++}
++
++}  // namespace
++
++int apply_diff_b(const Stack& stack, std::string_view key, float* bias, int rows) {
++  const std::vector<DiffBEntry>* entries = find_diff_b(stack, key);
++  if (!entries) return 0;
++  int applied = 0;
++  for (const DiffBEntry& e : *entries) {
++    const File& file = stack.files[e.file_idx];
++    // Applied under either mode: adaln_proj is unquantized, so a bias override is safe however
++    // the LoRA was registered. A pre-quantized checkpoint forces ":branch", and branch has no
++    // path for this key, so refusing here would make the override unreachable.
++    const Safetensors& map = stack.maps[e.file_idx];
++    const std::string name = e.stem + std::string(diff_b_suffix);
++    const TensorView& view = map.at(name);
++    if (view.shape.size() != 1 || view.shape[0] != rows)
++      throw std::runtime_error(file.path.string() + ": tensor '" + name + "' is " + shape_text(view) +
++                               ", but the target bias needs [" + std::to_string(rows) + "]");
++    std::vector<float> values(static_cast<std::size_t>(rows));
++    read_into(map, name, values.data(), values.size());
++    const float strength = file.strength;
++    for (int i = 0; i < rows; ++i) bias[i] += strength * values[static_cast<std::size_t>(i)];
++    ++applied;
++  }
++  return applied;
++}
++
+ std::vector<Factors> read_factors(const Stack& stack, Apply apply, std::string_view key, void* memory,
+                                   cudaStream_t stream) {
+   std::vector<Factors> factors;
+diff --git a/native/src/models/h3/cache.cpp b/native/src/models/h3/cache.cpp
+index 49a7193..194913d 100644
+--- a/native/src/models/h3/cache.cpp
++++ b/native/src/models/h3/cache.cpp
+@@ -81,6 +81,12 @@ std::array<Cache::Digest, Cache::piece_count> Cache::compute_piece_digests(
+   for (std::size_t i = 0; i < g.guides.size(); ++i)
+     hash_audio(g.guides[i].audio, guides_in[i].audio, guides_in[i].audio_rate, guides_in[i].audio_channels);
+   hash_audio(g.standalone_audio, in.audio, in.audio_rate, in.audio_channels);
++  // ABI 5: every further standalone audio must enter the sound digest, or a cache hit would
++  // reuse latents encoded from different audio.
++  const std::vector<h3_audio> audios_in = input_audios(in);
++  const std::vector<AudioGeometry> audio_geometry = g.all_standalone_audio();
++  for (std::size_t i = 1; i < audio_geometry.size() && i < audios_in.size(); ++i)
++    hash_audio(audio_geometry[i], audios_in[i].audio, audios_in[i].audio_rate, audios_in[i].audio_channels);
+   wanted[sound] = sd.digest();
+ 
+   const std::uint8_t has_first = g.has_first_frame ? 1 : 0;
+@@ -108,6 +114,8 @@ std::array<Cache::Digest, Cache::piece_count> Cache::compute_piece_digests(
+   }
+   const std::uint8_t has_sa = (!g.is_remake && in.audio != nullptr && g.standalone_audio.cut > 0) ? 1 : 0;
+   pr.update_val(has_sa);
++  // ABI 5: the standalone audio count is part of the prompt digest too.
++  pr.update_val(g.all_standalone_audio().size());
+   if (g.is_remake) pr.update_val(pics.size() + std::size_t(g.visual_refmod_count));
+   else pr.update_val(wanted[sheet]).update_val(wanted[guide]).update_val(wanted[keyframes]);
+   wanted[prompt] = pr.digest();
+diff --git a/native/src/models/h3/codecs.cpp b/native/src/models/h3/codecs.cpp
+index 5b20897..d2231ed 100644
+--- a/native/src/models/h3/codecs.cpp
++++ b/native/src/models/h3/codecs.cpp
+@@ -157,6 +157,8 @@ struct Codecs::Impl {
+   struct PrepWaves {
+     std::vector<audio_vae::Wave> guides;
+     audio_vae::Wave standalone;
++    // ABI 5: every standalone reference audio, resampled. Empty for ABI 2 and 4 callers.
++    std::vector<audio_vae::Wave> standalones;
+   };
+ 
+   std::optional<std::future<std::vector<std::vector<std::uint8_t>>>> prep_guides_rgb;
+@@ -576,7 +578,7 @@ Prompt Codecs::encode_prompt(const h3_inputs& in, const Geometry& g, Arena& aren
+   std::vector<std::vector<std::uint8_t>> guide_rgbs(guides.size());
+   text_encoder::Clip clip;
+   clip.prompt = in.prompt;
+-  clip.standalone_audio_count = (g.standalone_audio.cut > 0 && in.audio != nullptr) ? 1 : 0;
++  clip.standalone_audio_count = static_cast<int>(input_audios(in).size());
+   clip.capture_saliency = capture_saliency;
+   clip.videos.reserve(guides.size());
+ 
+@@ -784,6 +786,13 @@ Sound Codecs::encode_sound(const h3_inputs& in, const Geometry& g, Arena& arena,
+       }
+       if (in.audio && g.standalone_audio.cut > 0)
+         w.standalone = audio_vae::resample(in.audio, g.standalone_audio.cut, in.audio_channels, in.audio_rate);
++      // ABI 5: resample every standalone audio in the list, in input order.
++      const std::vector<h3_audio> audios = input_audios(in);
++      const std::vector<AudioGeometry> audio_geometry = g.all_standalone_audio();
++      for (std::size_t i = 0; i < audios.size() && i < audio_geometry.size(); ++i)
++        if (audios[i].audio && audio_geometry[i].cut > 0)
++          w.standalones.push_back(audio_vae::resample(audios[i].audio, audio_geometry[i].cut,
++                                                      audios[i].audio_channels, audios[i].audio_rate));
+       return w;
+     });
+   } else {
+@@ -805,10 +814,12 @@ Sound Codecs::encode_sound(const h3_inputs& in, const Geometry& g, Arena& arena,
+         std::copy_n(full.data() + std::size_t(c) * total_steps, keep_steps, sliced.data() + std::size_t(c) * g.audio_t);
+       full = std::move(sliced);
+     }
+-    return Sound{{}, {}, AudioTrack{std::move(full), g.audio_t}};
++    return Sound{{}, {}, {}, AudioTrack{std::move(full), g.audio_t}};
+   }
+ 
+   int max_steps = g.standalone_audio.reference_t > 0 ? std::max(g.standalone_audio.reference_t, g.audio_t) : 0;
++  for (const AudioGeometry& ag : g.audios)
++    if (ag.reference_t > 0) max_steps = std::max(max_steps, std::max(ag.reference_t, g.audio_t));
+   for (std::size_t i = 0; i < g.guides.size(); ++i) {
+     const int rt = g.guides[i].audio.reference_t;
+     if (rt <= 0) continue;
+@@ -839,6 +850,26 @@ Sound Codecs::encode_sound(const h3_inputs& in, const Geometry& g, Arena& arena,
+     out.standalone_ref = {std::move(latents[0]), ref_crop.steps};
+     out.target = {std::move(latents[1]), tgt_crop.steps};
+   }
++  // ABI 5: encode every standalone reference audio as its own reference track. The first one
++  // is the audio standalone_audio already describes, so its target comes from the block above.
++  {
++    const std::vector<AudioGeometry> audio_geometry = g.all_standalone_audio();
++    out.standalone_refs.reserve(audio_geometry.size());
++    for (std::size_t i = 0; i < audio_geometry.size(); ++i) {
++      const AudioGeometry& ag = audio_geometry[i];
++      if (ag.reference_t <= 0 || i >= waves.standalones.size()) {
++        out.standalone_refs.push_back({});
++        continue;
++      }
++      if (i == 0 && !out.standalone_ref.empty()) {
++        out.standalone_refs.push_back(out.standalone_ref);
++        continue;
++      }
++      const audio_vae::Crop ref_crop{ag.reference_offset, ag.reference_t};
++      out.standalone_refs.push_back(
++          {audio_vae::encode(aud, waves.standalones[i], ref_crop, arena.at(0), stream), ref_crop.steps});
++    }
++  }
+   impl_->release_transient_audio();
+   return out;
+ }
+diff --git a/native/src/models/h3/dit.cpp b/native/src/models/h3/dit.cpp
+index 43f379b..a0edbbf 100644
+--- a/native/src/models/h3/dit.cpp
++++ b/native/src/models/h3/dit.cpp
+@@ -45,6 +45,52 @@ void add_block_linears(std::vector<lora::Linear>& out, const std::string& prefix
+   out.push_back({prefix + "mlp.fc2", hidden, ffn});
+ }
+ 
++// The adaptive-layer-norm projection IS a Linear in the checkpoint — [6*modalities*hidden,
++// curve_dim], stored verbatim rather than quantized (dit_quantize.cpp's
++// verbatim_non_block_rel_names). Tela used to leave it unregistered, so a LoRA carrying
++// adaln_proj weights failed with "names no linear of the model".
++//
++// These are kept in a SEPARATE list, not appended to linears(): dit_weights.cpp indexes that
++// vector positionally (`linears[i*4 + j]`, `refiner_idx = block_count * 4`), so inserting a
++// fifth entry per block would shift every weight load. extra_linears() is only ever appended
++// to the key map that lora::open() resolves against.
++}  // namespace
++
++std::vector<lora::Linear> extra_linears(int adaln_in) {
++  std::vector<lora::Linear> out;
++  for (int block = 0; block < block_count; ++block)
++    out.push_back({"diffusion_model.blocks." + std::to_string(block) + ".adaln_proj.linear",
++                   6 * modalities * hidden, adaln_in});
++  // final_layer.adaln_proj.linear is [2*hidden, adaln_in] (dit_weights.cpp head_adaln).
++  out.push_back({"diffusion_model.final_layer.adaln_proj.linear", 2 * hidden, adaln_in});
++  return out;
++}
++
++// The adaln projection's input width is NOT a model constant. Checkpoints ship either
++// curve_dim (8) — the per-step modulation curve — or a wider t_emb-derived width; e.g.
++// MiniMax-H3 Singularity v1.3 has [96768, 2688] while every pruned/NVFP4 H3 checkpoint has
++// [96768, 8]. Hardcoding curve_dim made a LoRA trained against the other layout fail with
++// "lora_A is [32, 2688], the linear is 96768 x 8", which reads like a corrupt LoRA but is a
++// checkpoint/LoRA pairing mismatch.
++int adaln_in_features(const Safetensors& checkpoint) {
++  // Checkpoints name this tensor with or without the diffusers "model." prefix; try both so the
++  // probe does not silently fall through to curve_dim and reject a correctly-matched LoRA.
++  static constexpr std::string_view k_probes[] = {
++      "model.diffusion_model.blocks.0.adaln_proj.linear.weight",
++      "diffusion_model.blocks.0.adaln_proj.linear.weight",
++      "blocks.0.adaln_proj.linear.weight",
++  };
++  for (std::string_view probe : k_probes) {
++    if (!checkpoint.has(probe)) continue;
++    const TensorView& v = checkpoint.at(probe);
++    if (v.shape.size() == 2 && v.shape[0] == 6 * modalities * hidden) return static_cast<int>(v.shape[1]);
++  }
++  // Token-refiner adaln or an unexpected layout: fall back to the curve width.
++  return curve_dim;
++}
++
++namespace {
++
+ void require_audio_stream(bool available) {
+   if (!available)
+     throw std::runtime_error("evaluate: image-only checkpoint has no audio stream (pass --frames 1 --audio none)");
+@@ -652,6 +698,12 @@ std::vector<lora::Linear> linears() {
+   return out;
+ }
+ 
++std::vector<lora::Linear> all_lora_linears(int adaln_in) {
++  std::vector<lora::Linear> out = linears();
++  for (lora::Linear& lin : extra_linears(adaln_in)) out.push_back(std::move(lin));
++  return out;
++}
++
+ std::vector<hessian::LayerSpec> default_dit_layers(int blocks) {
+   static constexpr std::pair<const char*, int> k_kinds[4] = {
+       {"attn.qkv_proj", hidden},
+diff --git a/native/src/models/h3/dit.h b/native/src/models/h3/dit.h
+index f6635b7..6fc50bb 100644
+--- a/native/src/models/h3/dit.h
++++ b/native/src/models/h3/dit.h
+@@ -3,6 +3,7 @@
+ #include "core/arena.h"
+ #include "core/heap.h"
+ #include "core/ring.h"
++#include "core/safetensors.h"
+ #include "gpu/profile.h"
+ #include "kernels/linear/linear.h"
+ #include "kernels/norm/norm.h"
+@@ -215,6 +216,19 @@ struct Model {
+ };
+ 
+ std::vector<lora::Linear> linears();
++
++// Linears that exist in the checkpoint but are NOT loaded through the positional linears()
++// path, so a LoRA naming them could not be resolved. Currently the per-block and final-layer
++// adaln_proj projections. Kept separate because linears() is indexed by position
++// (`linears[i*4 + j]`), so appending to it would shift every weight load.
++std::vector<lora::Linear> extra_linears(int adaln_in);
++
++// Input width of the adaln projection as this checkpoint actually stores it — curve_dim (8) for
++// pruned/NVFP4 H3, wider (2688) for MiniMax-H3 Singularity v1.3. See dit.cpp.
++int adaln_in_features(const Safetensors& checkpoint);
++
++// linears() followed by extra_linears() — what lora::open() should resolve keys against.
++std::vector<lora::Linear> all_lora_linears(int adaln_in);
+ std::vector<hessian::LayerSpec> default_dit_layers(int blocks = block_count);
+ 
+ using CalibrateProgress = std::function<void(int done, int total, double elapsed_ms, std::string_view key)>;
+diff --git a/native/src/models/h3/dit_weights.cpp b/native/src/models/h3/dit_weights.cpp
+index a21d10b..cee614e 100644
+--- a/native/src/models/h3/dit_weights.cpp
++++ b/native/src/models/h3/dit_weights.cpp
+@@ -323,11 +323,73 @@ void drain_uploader(const Load& l) {
+   if (l.uploader) l.uploader->drain();
+ }
+ 
++// adaln_proj.linear.weight is a real Linear ([rows, curve_dim], stored verbatim and bf16), so a
++// LoRA naming it must fold onto it like any other.
++//
++// It folds regardless of the LoRA's apply mode. On a pre-quantized checkpoint Tela refuses
++// ":fold" outright (folding into quantized weights changes what the quantizer produced), so a
++// fusion LoRA must be loaded with ":branch" — but adaln_proj is NOT quantized, and its factors
++// have no branch path to take because the key is not in linears(). So this loader folds them
++// whichever mode the file was registered under.
++const __nv_bfloat16* upload_adaln_weight(const Load& l, const std::string& name, std::int64_t rows,
++                                         std::int64_t cols) {
++  const std::string key =
++      "diffusion_model." + name.substr(0, name.size() - std::string_view(".weight").size());
++  lora::Apply apply = lora::Apply::fold;
++  if (lora::factor_bytes(l.stack, apply, key) == 0) {
++    apply = lora::Apply::branch;
++    if (lora::factor_bytes(l.stack, apply, key) == 0) {
++      // Verbatim means the same VALUES, not the same bytes. Both H3 checkpoints store this
++      // tensor as F16 while the loader wants bf16, and both are two bytes per element, so
++      // uploading the slice unchanged reinterprets every value and the render is noise.
++      // Convert when the dtype differs, exactly as the upload<T> template does.
++      const ResolvedTensor res = resolve_tensor(l, name);
++      const TensorView& view = ::h3::expect_float(*res.file, res.name, {rows, cols});
++      const std::size_t count = std::size_t(rows) * std::size_t(cols);
++      void* to = l.alloc(count * sizeof(__nv_bfloat16));
++      if (view.dtype == Dtype::bf16) {
++        upload(l, to, res.file->slice(view));
++      } else {
++        std::vector<__nv_bfloat16> converted(count);
++        read_into(*res.file, res.name, converted.data(), count);
++        upload(l, to, converted.data(), count * sizeof(__nv_bfloat16));
++      }
++      return static_cast<const __nv_bfloat16*>(to);
++    }
++  }
++  const ResolvedTensor res = resolve_tensor(l, name);
++  const std::size_t count = std::size_t(rows) * std::size_t(cols);
++  std::vector<__nv_bfloat16> host(count);
++  read_into(*res.file, res.name, host.data(), count);
++  std::vector<float> values(count);
++  for (std::size_t i = 0; i < count; ++i) values[i] = __bfloat162float(host[i]);
++  // fold() operates on device memory, so round-trip through a small device staging pair rather
++  // than reimplementing the kernel on the host.
++  void* dev_w = l.alloc(count * sizeof(float));
++  upload(l, dev_w, values.data(), count * sizeof(float));
++  const std::size_t fbytes = lora::factor_bytes(l.stack, apply, key);
++  void* dev_f = l.alloc(fbytes ? fbytes : 1);
++  const std::vector<lora::Factors> factors = lora::read_factors(l.stack, apply, key, dev_f, l.stream);
++  lora::fold(static_cast<float*>(dev_w), int(rows), int(cols), factors, l.stream);
++  CUDA_CHECK(cudaMemcpyAsync(values.data(), dev_w, count * sizeof(float), cudaMemcpyDeviceToHost, l.stream));
++  CUDA_CHECK(cudaStreamSynchronize(l.stream));
++  for (std::size_t i = 0; i < count; ++i) host[i] = __float2bfloat16_rn(values[i]);
++  void* to = l.alloc(count * sizeof(__nv_bfloat16));
++  upload(l, to, host.data(), count * sizeof(__nv_bfloat16));
++  return static_cast<const __nv_bfloat16*>(to);
++}
++
+ const float* upload_adaln_bias(const Load& l, const std::string& name, std::int64_t count) {
+   const ResolvedTensor res = resolve_tensor(l, name);
+   ::h3::expect_float(*res.file, res.name, {count});
+   std::vector<float> values(static_cast<std::size_t>(count));
+   read_into(*res.file, res.name, values.data(), static_cast<std::size_t>(count));
++  // A DiT adapter LoRA's "<key>.diff_b" is a full-rank bias override for exactly this tensor.
++  // Apply it before the bf16 round-trip so the override is quantised the same way as the base.
++  if (!l.stack.diff_b.empty()) {
++    const std::string key = "diffusion_model." + name.substr(0, name.size() - std::string_view(".bias").size());
++    lora::apply_diff_b(l.stack, key, values.data(), int(count));
++  }
+   for (std::int64_t i = 0; i < count; ++i) values[i] = __bfloat162float(__float2bfloat16_rn(values[i]));
+   void* to = l.alloc(static_cast<std::size_t>(count) * sizeof(float));
+   upload(l, to, values.data(), static_cast<std::size_t>(count) * sizeof(float));
+@@ -420,6 +482,38 @@ std::size_t block_header_bytes() {
+   return off;
+ }
+ 
++std::size_t block_header_bytes(const lora::Stack& stack, int i) {
++  using bf16 = __nv_bfloat16;
++  std::size_t off = 0;
++  auto add = [&](std::size_t b) { off = round_up(off, std::size_t(256)) + b; };
++  add(std::size_t(hidden) * sizeof(bf16));
++  add(std::size_t(hidden) * sizeof(bf16));
++  add(std::size_t(head_dim) * sizeof(bf16));
++  add(std::size_t(head_dim) * sizeof(bf16));
++  // The adaln weight is ONE bf16 allocation when no LoRA supplies factors for it, and THREE when
++  // one does: a float32 staging copy for the fold, the factors themselves, and the folded bf16
++  // result. Counting only the last one made every staged block overflow the single-block buffer,
++  // which surfaced as "unmapped block exceeds single-block staging buffer" whenever memory
++  // pressure pushed blocks off the resident set.
++  const std::string key = "diffusion_model.blocks." + std::to_string(i) + ".adaln_proj.linear";
++  lora::Apply apply = lora::Apply::fold;
++  std::size_t fbytes = lora::factor_bytes(stack, apply, key);
++  if (fbytes == 0) {
++    apply = lora::Apply::branch;
++    fbytes = lora::factor_bytes(stack, apply, key);
++  }
++  const std::size_t count = std::size_t(k_adaln_rows) * curve_dim;
++  if (fbytes == 0) {
++    add(count * sizeof(bf16));
++  } else {
++    add(count * sizeof(float));
++    add(fbytes);
++    add(count * sizeof(bf16));
++  }
++  add(std::size_t(k_adaln_rows) * sizeof(float));
++  return off;
++}
++
+ void load_block_header(const Load& l, int i, Block& block) {
+   using bf16 = __nv_bfloat16;
+   const std::string at = "blocks." + std::to_string(i) + ".";
+@@ -427,7 +521,7 @@ void load_block_header(const Load& l, int i, Block& block) {
+   block.norm2 = upload<bf16>(l, at + "norm2.weight", {hidden});
+   block.q_norm = upload<bf16>(l, at + "attn.q_norm.weight", {head_dim});
+   block.k_norm = upload<bf16>(l, at + "attn.k_norm.weight", {head_dim});
+-  block.adaln = upload<bf16>(l, at + "adaln_proj.linear.weight", {k_adaln_rows, curve_dim});
++  block.adaln = upload_adaln_weight(l, at + "adaln_proj.linear.weight", k_adaln_rows, curve_dim);
+   block.adaln_bias = upload_adaln_bias(l, at + "adaln_proj.linear.bias", k_adaln_rows);
+ }
+ 
+@@ -626,7 +720,7 @@ void load_non_block_weights(const Safetensors& file, const detail::Load& l, Weig
+     w.audio_patch_bias = detail::upload<float>(l, "audio_patch_proj.bias", {hidden});
+   }
+   w.head_norm = detail::upload<bf16>(l, "final_layer.norm.weight", {hidden});
+-  w.head_adaln = detail::upload<bf16>(l, "final_layer.adaln_proj.linear.weight", {2 * hidden, curve_dim});
++  w.head_adaln = detail::upload_adaln_weight(l, "final_layer.adaln_proj.linear.weight", 2 * hidden, curve_dim);
+   w.head_adaln_bias = detail::upload_adaln_bias(l, "final_layer.adaln_proj.linear.bias", 2 * hidden);
+   if (w.pdd_steps <= 1) {
+     w.video_head = detail::upload<bf16>(l, "final_layer.video_out.weight", {video_in, hidden});
+diff --git a/native/src/models/h3/dit_weights_internal.h b/native/src/models/h3/dit_weights_internal.h
+index dbb1f46..e236945 100644
+--- a/native/src/models/h3/dit_weights_internal.h
++++ b/native/src/models/h3/dit_weights_internal.h
+@@ -136,6 +136,9 @@ struct Bf16Materialized {
+ Bf16Materialized materialize_bf16_linear(const Load& l, const lora::Linear& lin, void* d_out,
+                                          __nv_bfloat16* host_dst, std::vector<__nv_bfloat16>& host_tmp);
+ std::size_t block_header_bytes();
++// Same, for block i under a LoRA stack: the adaln weight needs three in-block allocations when a
++// LoRA supplies factors for it, so the staged-block size depends on the stack.
++std::size_t block_header_bytes(const lora::Stack& stack, int i);
+ void load_block_header(const Load& l, int i, Block& block);
+ void finish_block(Model& model, Load& l, int i, std::byte* stage_buf);
+ int pick_resident_blocks(std::size_t effective_budget_bytes, std::size_t non_block_bytes,
+@@ -148,7 +151,12 @@ int load_dit_blocks(Model& model, Load& l, Heap& scratch, std::size_t effective_
+                     OnBlockFn&& on_block_fn, bool host_direct_non_resident = false) {
+   Weights& w = model.weights;
+   const std::size_t gran = model.heap.granularity();
+-  const std::size_t hdr_bytes = block_header_bytes();
++  // Size the single-block staging buffer against the LARGEST header any block needs under this
++  // LoRA stack, not the no-LoRA header: a LoRA that supplies adaln factors makes that weight three
++  // in-block allocations instead of one.
++  std::size_t hdr_bytes = 0;
++  for (int i = 0; i < block_count; ++i)
++    hdr_bytes = std::max(hdr_bytes, block_header_bytes(l.stack, i));
+   std::array<std::size_t, block_count> aligned_bytes{};
+   std::size_t max_block_raw = 0, total_logical = w.non_block_bytes;
+   for (int i = 0; i < block_count; ++i) {
+diff --git a/native/src/models/h3/geometry.cpp b/native/src/models/h3/geometry.cpp
+index eb31e98..b9061f4 100644
+--- a/native/src/models/h3/geometry.cpp
++++ b/native/src/models/h3/geometry.cpp
+@@ -103,6 +103,18 @@ std::vector<h3_video> input_guides(const h3_inputs& in) {
+                    in.audio, in.audio_samples, in.audio_rate, in.audio_channels}};
+ }
+ 
++std::vector<h3_audio> input_audios(const h3_inputs& in) {
++  if (in.audio_count < 0) throw std::runtime_error("inputs: audio_count must not be negative");
++  if (in.audio_count > k_max_audios)
++    throw std::runtime_error("inputs: audio_count exceeds maximum of " + std::to_string(k_max_audios));
++  if (in.audio_count > 0) {
++    if (!in.audios) throw std::runtime_error("inputs: audios is NULL with positive audio_count");
++    return std::vector<h3_audio>(in.audios, in.audios + in.audio_count);
++  }
++  if (!in.audio) return {};
++  return {h3_audio{in.audio, in.audio_samples, in.audio_rate, in.audio_channels}};
++}
++
+ AudioRef forced_audio_source(const h3_inputs& in) {
+   const std::vector<h3_video> guides = input_guides(in);
+   if (guides.size() == 1)
+@@ -246,8 +258,12 @@ Geometry geometry(const h3_inputs& in, const PackSettings& settings, const Keyfr
+   g.sheet_width = g.sheets.empty() ? 0 : g.sheets[0].width;
+   g.sheet_height = g.sheets.empty() ? 0 : g.sheets[0].height;
+ 
+-  if (guides.size() != 1 && in.audio && g.audio_t > 0 && !settings.is_remake)
+-    g.standalone_audio = compute_audio(in.audio_samples, in.audio_rate, in.audio_channels, g.frames, false);
++  if (guides.size() != 1 && g.audio_t > 0 && !settings.is_remake) {
++    for (const h3_audio& a : input_audios(in))
++      g.audios.push_back(compute_audio(a.audio_samples, a.audio_rate, a.audio_channels, g.frames, false));
++    // Every consumer that predates ABI 5 reads standalone_audio, so it stays the first one.
++    if (!g.audios.empty()) g.standalone_audio = g.audios.front();
++  }
+   if (settings.is_remake && settings.audio_mode == AudioMode::forced && g.audio_t > 0) {
+     const int target_32k = int(std::nearbyint(double(g.frames + 1) / k_fps * k_audio_vae_rate));
+     g.target_audio_samples = ((target_32k + k_samples_per_step - 1) / k_samples_per_step) * k_samples_per_step;
+diff --git a/native/src/models/h3/lora_policy.cpp b/native/src/models/h3/lora_policy.cpp
+index af95242..a9a4560 100644
+--- a/native/src/models/h3/lora_policy.cpp
++++ b/native/src/models/h3/lora_policy.cpp
+@@ -10,7 +10,13 @@ namespace {
+ bool is_lora_tensor_name(std::string_view sv) noexcept {
+   return sv.ends_with(".lora_A.weight") || sv.ends_with(".lora_B.weight") ||
+          sv.ends_with(".lora_down.weight") || sv.ends_with(".lora_up.weight") ||
+-         sv.ends_with(".alpha");
++         sv.ends_with(".alpha") ||
++         // "<key>.diff_b" is a DiT adapter LoRA's full-rank bias override for adaln_proj. It is
++         // handled explicitly by lora::apply_diff_b, so it must NOT classify the whole file as a
++         // pi-H3 style DWD overlay — that would force ":fold", which a pre-quantized checkpoint
++         // refuses, making the LoRA unloadable. Measured: lightx2v's MiniMax-H3 fusion turbo LoRA
++         // carries 51 of these alongside 208 ordinary lora_A/lora_B modules.
++         sv.ends_with(".diff_b");
+ }
+ 
+ bool is_dit_overlay_tensor_name(std::string_view name) noexcept {
+diff --git a/native/src/models/h3/options.cpp b/native/src/models/h3/options.cpp
+index 4d23d35..a330d6f 100644
+--- a/native/src/models/h3/options.cpp
++++ b/native/src/models/h3/options.cpp
+@@ -297,6 +297,13 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
+     options.pack.keyframe_until = ku;
+   } else if (key == "canvas") {
+     set_opt_path(options.canvas, key, value);
++  } else if (key == "canvas-latent") {
++    set_opt_path(options.canvas_latent, key, value);
++  } else if (key == "canvas-strength") {
++    const float a = number<float>(key, value, value);
++    if (!(a > 0.f && a <= 1.f)) fail(key, value, "must be in (0, 1]");
++    options.canvas_strength = a;
++    options.pack.canvas_strength = a;
+   } else if (key == "mask") {
+     options.mask = engine::inpaint::parse_mask_spec(key, value);
+   } else if (key == "denoise") {
+diff --git a/native/src/models/h3/options.h b/native/src/models/h3/options.h
+index 1993f27..b1fe1d0 100644
+--- a/native/src/models/h3/options.h
++++ b/native/src/models/h3/options.h
+@@ -52,6 +52,18 @@ struct Options : engine::Options {
+   std::filesystem::path first_frame;
+   std::filesystem::path last_frame;
+   std::filesystem::path canvas;
++  // A canvas latent from a previous render, as safetensors. When set, the engine pins it
++  // directly and skips encode_canvas() entirely — that removes a whole VAE round trip per
++  // chain link, which is the loss that compounds and darkens a long motion-context chain
++  // (measured here: -8 luma per link, uniform across R/G/B, while the source stayed flat).
++  // Geometry must be explicit (width/height/frames) because the canvas video no longer supplies it.
++  std::filesystem::path canvas_latent;
++  // How hard the pinned canvas rows are enforced. 1.0 reproduces them exactly, which also
++  // copies every artifact they carry, so error compounds down a chain. Below 1.0 the pinned
++  // rows are blended toward noise (z' = a*z + (1-a)*noise) and their timestep relabelled to
++  // match, so the model REGENERATES the region guided by the previous clip instead of
++  // duplicating it. Keep at 1.0 unless a chain is drifting.
++  float canvas_strength = 1.f;
+   engine::MaskSpec mask;
+   bool has_explicit_audio_mode = false;
+   bool has_explicit_knots = false;
+diff --git a/native/src/models/h3/pack.cpp b/native/src/models/h3/pack.cpp
+index 175b883..d3df498 100644
+--- a/native/src/models/h3/pack.cpp
++++ b/native/src/models/h3/pack.cpp
+@@ -532,7 +532,8 @@ h3_inputs inputs_with_keyframe_canvas(const h3_inputs& inputs, const Encoded& e)
+ }
+ 
+ void init_request_noise(model::Request& r, const Encoded& e, const Geometry& g, AudioMode eff_audio,
+-                        const h3_inputs& inputs, const PackSettings& settings, bool allow_cfg) {
++                        const h3_inputs& inputs, const PackSettings& settings, bool allow_cfg,
++                        float strength = 1.f) {
+   const std::uint64_t seed = inputs.seed;
+   r.text = e.prompt.states;
+   r.visual_aug = settings.visual_aug, r.audio_aug = settings.audio_aug;
+@@ -546,6 +547,20 @@ void init_request_noise(model::Request& r, const Encoded& e, const Geometry& g,
+   if (!e.canvas.empty()) {
+     r.clean_video = e.canvas.latent;
+     if (!e.canvas.mask.empty()) r.mask_video = e.canvas.mask;
++    // Strength below 1.0 turns the pinned rows from "reproduce exactly" into "a reference at
++    // this noise level": blend the canvas toward noise and relabel the row's timestep to match.
++    // At 1.0 the rows are duplicated verbatim, so any artifact they carry compounds down the
++    // chain; below 1.0 the model regenerates the region guided by the previous clip instead.
++    // Both halves are needed — relabelling alone would leave the latent cleaner than its
++    // declared timestep, which is an inconsistent state for a flow-matching sampler.
++    if (strength < 1.f - 1e-6f) {
++      const float a = strength, b = 1.f - strength;
++      const std::size_t n = std::min(r.clean_video.size(), r.noise_video.size());
++      for (std::size_t i = 0; i < n; ++i) r.clean_video[i] = a * r.clean_video[i] + b * r.noise_video[i];
++      if (!r.mask_video.empty())
++        for (float& m : r.mask_video)
++          if (m <= 1e-6f) m = b;  // pinned rows now sit at noise level (1 - a), not clean
++    }
+   } else {
+     r.clean_video.assign(video_floats, 0.f);
+   }
+@@ -653,7 +668,7 @@ model::Request pack(const Encoded& e, const h3_inputs& inputs, const PackSetting
+     r.keyframe_until = settings.keyframe_until;
+     r.cond_video_no_kf_rows = r.layout.rows - r.layout_no_kf.rows;
+   }
+-  init_request_noise(r, e, g, eff_audio, inputs, settings, true);
++  init_request_noise(r, e, g, eff_audio, inputs, settings, true, settings.canvas_strength);
+   return r;
+ }
+ 
+@@ -1008,7 +1023,7 @@ WindowPackContext pack_windows(const Encoded& e, const h3_inputs& inputs, const
+     ctx.windows.push_back(std::move(pw));
+   }
+ 
+-  init_request_noise(ctx.base_request, e, g, eff_audio, inputs, settings, !plan.is_windowed());
++  init_request_noise(ctx.base_request, e, g, eff_audio, inputs, settings, !plan.is_windowed(), settings.canvas_strength);
+   return ctx;
+ }
+ 
+diff --git a/native/src/models/h3/pipeline.cpp b/native/src/models/h3/pipeline.cpp
+index 205a42e..b065b4d 100644
+--- a/native/src/models/h3/pipeline.cpp
++++ b/native/src/models/h3/pipeline.cpp
+@@ -7,6 +7,7 @@
+ #include "core/perf.h"
+ #include "core/ring.h"
+ #include "core/safetensors.h"
++#include "models/h3/video_vae_config.h"
+ #include "engine/banner.h"
+ #include "engine/inpaint.h"
+ #include "engine/media.h"
+@@ -356,6 +357,10 @@ struct RenderState {
+   engine::Picture last_frame_pic;
+   engine::KeyframeInputs keyframes;
+   bool has_canvas = false;
++  // Set when the canvas came from a previous render's latent (--canvas-latent): the VAE encode
++  // is skipped entirely, which is what removes the per-link round-trip loss.
++  bool has_canvas_latent = false;
++  std::vector<float> canvas_latent;
+   engine::inpaint::CropPlan crop_plan;
+   std::vector<std::uint8_t> canvas_orig_rgb;
+   std::vector<float> canvas_orig_mask;
+@@ -499,6 +504,15 @@ std::vector<engine::RefModBlock> load_refmod_blocks(std::span<const refmod::Spec
+   return blocks;
+ }
+ 
++// The adaln projection width is checkpoint-specific (8 for pruned/NVFP4 H3, 2688 for MiniMax-H3
++// Singularity v1.3). Read it from the header so a LoRA trained against either layout resolves.
++// Header-only: mmap + JSON parse, no tensor data touched.
++int adaln_in_of(const fs::path& checkpoint) {
++  if (checkpoint.empty()) return model::curve_dim;
++  const Safetensors st(checkpoint);
++  return model::adaln_in_features(st);
++}
++
+ bool has_any_key(const Safetensors& st, std::initializer_list<std::string_view> keys) {
+   return std::any_of(keys.begin(), keys.end(), [&](std::string_view k) { return st.has(k); });
+ }
+@@ -585,7 +599,8 @@ class H3Pipeline final : public engine::Pipeline {
+         load_weights(stream, fn, ctx);
+       } else {
+         if (is_rebranch) {
+-          const lora::Stack stack = lora::open(next_eff, model::linears(), model::lora_policy());
++          const lora::Stack stack =
++              lora::open(next_eff, model::all_lora_linears(adaln_in_of(next.checkpoint)), model::lora_policy());
+           started_rebranch = true;
+           model::attach_branches(model_, stack, stream);
+         }
+@@ -885,7 +900,8 @@ class H3Pipeline final : public engine::Pipeline {
+     const bool dwd_has_dit = model::has_dit_adapter_tensors(options_.dwd_adapter);
+     const fs::path overlay = model::resolve_adapter_overlay(options_);
+     const std::vector<lora::File> eff = effective_loras(options_, dwd_has_dit);
+-    const lora::Stack stack = lora::open(eff, model::linears(), model::lora_policy());
++    const lora::Stack stack =
++        lora::open(eff, model::all_lora_linears(adaln_in_of(options_.checkpoint)), model::lora_policy());
+     model_.vram_budget = options_.vram_budget_bytes;
+     model::W4A4LoadOptions w4a4_opts = make_w4a4_opts(options_, overlay);
+     if (dwd_has_dit) {
+@@ -943,13 +959,40 @@ class H3Pipeline final : public engine::Pipeline {
+   }
+ 
+   void prepare_canvas_inputs(RenderState& s) const {
+-    if (options_.canvas.empty()) {
++    if (options_.canvas.empty() && options_.canvas_latent.empty()) {
+       if (!options_.mask.empty() || s.eff_pack.is_facefix)
+         throw std::runtime_error("inpaint: --mask and --facefix require --canvas <image|video>");
+       if (s.eff_pack.denoise < 1.f - 1e-6f)
+         throw std::runtime_error("inpaint: --denoise < 1.0 requires --canvas <image|video>");
+       return;
+     }
++    if (!options_.canvas_latent.empty()) {
++      // Latent reuse: the canvas is the previous render's own latent, so there is no video to
++      // decode and no VAE encode to run. Geometry must be explicit because the canvas video is
++      // what normally supplies it.
++      const int full_frames = s.eff.frames;
++      const int full_w = s.eff.width, full_h = s.eff.height;
++      if (full_frames <= 0 || full_w <= 0 || full_h <= 0)
++        throw std::runtime_error("inpaint: --canvas-latent needs explicit width, height and frames");
++      if (!options_.canvas.empty())
++        throw std::runtime_error("inpaint: pass either --canvas or --canvas-latent, not both");
++      const int t = s.geometry.video_t > 0 ? s.geometry.video_t : engine::latent_frames(full_frames);
++      const int h = full_h / 16, w = full_w / 16;
++      const std::size_t count = std::size_t(vae::k_latent_channels) * std::size_t(t) * std::size_t(h) * std::size_t(w);
++      Safetensors file(options_.canvas_latent);
++      const TensorView& view = expect_float(file, "latent", {vae::k_latent_channels, t, h, w});
++      s.canvas_latent.resize(count);
++      read_into(file, "latent", s.canvas_latent.data(), count);
++      s.has_canvas = true;
++      s.has_canvas_latent = true;
++      s.canvas_frames = full_frames, s.canvas_w = full_w, s.canvas_h = full_h;
++      if (!options_.mask.empty())
++        s.canvas_orig_mask = engine::inpaint::load_mask(options_.mask, full_frames, full_h, full_w);
++      log("inpaint", std::format("mode=canvas-latent size={}x{} frames={} mask={} strength={:.2f} (VAE encode skipped)",
++                                 full_w, full_h, full_frames, s.canvas_orig_mask.empty() ? "none" : "yes",
++                                 s.eff_pack.canvas_strength));
++      return;
++    }
+     const int max_frames = s.eff.frames > 0 ? engine::round_up_frames(s.eff.frames) : 0;
+     const engine::inpaint::CanvasMedia cm = engine::inpaint::load_canvas(options_.canvas, max_frames);
+     int full_frames = 1;
+@@ -1077,9 +1120,31 @@ class H3Pipeline final : public engine::Pipeline {
+   void encode_canvas_stage(RenderState& s, engine::Codecs& codecs, cudaStream_t stream, engine::RenderResult& out) {
+     if (!s.has_canvas) return;
+     const auto c0 = Clock::now();
+-    const std::uint8_t* rgb = s.crop_plan.active ? s.canvas_render_rgb.data() : s.canvas_orig_rgb.data();
+     const std::span<const float> mask = s.crop_plan.active ? std::span<const float>(s.canvas_render_mask)
+                                                            : std::span<const float>(s.canvas_orig_mask);
++    if (s.has_canvas_latent) {
++      // No encode: the latent is the previous render's own output. This is the whole point of
++      // --canvas-latent — the round trip through pixels is what darkens a chain.
++      //
++      // The canvas path calls ensure_vram() before encoding, which releases the arena and parks
++      // weights when the budget is tight. Skipping it here left the decoder without the headroom
++      // it needs and it segfaulted, so the latent path makes the same reservation the encode
++      // path would have made.
++      ensure_vram(stream, std::size_t(512) << 20, std::size_t(512) << 20, "canvas-latent");
++      s.encoded_canvas.latent = s.canvas_latent;
++      s.encoded_canvas.t = s.geometry.video_t;
++      s.encoded_canvas.h = s.geometry.height / 16;
++      s.encoded_canvas.w = s.geometry.width / 16;
++      if (!mask.empty()) {
++        std::vector<int> starts;
++        const engine::inpaint::MaskGrid grid = engine::h3_mask_grid(s.geometry.frames, starts);
++        s.encoded_canvas.mask =
++            engine::inpaint::reduce_mask_to_latent(mask, s.geometry.frames, s.geometry.height, s.geometry.width, grid);
++      }
++      out.encode_ms += since_ms(c0);
++      return;
++    }
++    const std::uint8_t* rgb = s.crop_plan.active ? s.canvas_render_rgb.data() : s.canvas_orig_rgb.data();
+     const std::size_t need = codecs.canvas_encode_scratch_bytes(s.geometry.frames, s.geometry.height, s.geometry.width);
+     ensure_vram(stream, need, std::size_t(512) << 20);
+     s.encoded_canvas.latent =
+@@ -1361,7 +1426,12 @@ class H3Pipeline final : public engine::Pipeline {
+       perf::Range nvtx_vae("vae_decode");
+       decoded = codecs.decode(dit_res, s.request, s.eff, s.geometry, model_.arena, stream, s.eff_pack.audio_mode);
+     }
+-    if (s.has_canvas && !s.canvas_orig_mask.empty() && !decoded.frames.empty()) {
++    // The composite pastes the decoded frames back into the canvas PIXELS so the pinned region
++    // comes from the canvas rather than the model. With --canvas-latent there are no canvas
++    // pixels — canvas_orig_rgb is empty and its .data() is nullptr — and the pinned rows are
++    // already inside the latent, so the decoded output already carries them. Compositing would
++    // both crash on the null pointer and be wrong.
++    if (s.has_canvas && !s.has_canvas_latent && !s.canvas_orig_mask.empty() && !decoded.frames.empty()) {
+       if (s.crop_plan.active) {
+         decoded.frames = engine::inpaint::paste_back_crop(s.canvas_orig_rgb.data(), decoded.frames.data(),
+                                                           s.canvas_orig_mask, s.canvas_frames, s.crop_plan,
+@@ -1425,7 +1495,8 @@ void h3_quantize(const engine::Options& common, const fs::path& out_path, cudaSt
+                                lf.path.filename().string());
+     }
+   }
+-  const lora::Stack stack = lora::open(eff_loras, model::linears(), model::lora_policy());
++  const lora::Stack stack =
++        lora::open(eff_loras, model::all_lora_linears(adaln_in_of(opts.checkpoint)), model::lora_policy());
+   const model::W4A4LoadOptions w4a4_opts = make_w4a4_opts(
+       opts, overlay,
+       make_calibrate_cb(fn, ctx, prop.major * 10 + prop.minor, parse::clean_gpu_name(prop.name),
+diff --git a/native/src/models/h3/stages.h b/native/src/models/h3/stages.h
+index e683138..87e3f2f 100644
+--- a/native/src/models/h3/stages.h
++++ b/native/src/models/h3/stages.h
+@@ -26,6 +26,10 @@
+ namespace h3::engine {
+ 
+ inline constexpr int k_max_guides = 16;
++// ABI 5. Upper bound on the standalone reference audio list. The DiT lays every one out as its
++// own ref_audio segment, so the real ceiling is whatever total_ref_audio_t() the window plan
++// can hold; this only stops a caller passing an absurd count.
++inline constexpr int k_max_audios = 16;
+ 
+ struct AudioRef {
+   const float* pcm = nullptr;
+@@ -65,7 +69,11 @@ struct AudioTrack {
+ };
+ struct Sound {
+   std::vector<AudioTrack> guide_refs;
++  // The first standalone audio. ABI 2 and 4 callers only ever produce one.
+   AudioTrack standalone_ref;
++  // ABI 5. Every standalone reference audio, in input order. Empty for ABI 2 and 4 callers;
++  // when non-empty, standalone_refs[0] mirrors standalone_ref.
++  std::vector<AudioTrack> standalone_refs;
+   AudioTrack target;
+ };
+ struct Keyframe {
+@@ -133,6 +141,9 @@ struct PackSettings {
+   std::vector<int> pins;
+   float keyframe_until = 0.f;
+   float denoise = 1.f;
++  // How hard pinned canvas rows are enforced; 1.0 duplicates them exactly, below 1.0 the model
++  // regenerates them. Mirrors model::Options::canvas_strength so pack() can reach it.
++  float canvas_strength = 1.f;
+   DiffDiffusion diff_diffusion = DiffDiffusion::auto_;
+   bool is_facefix = false;
+ };
+@@ -165,19 +176,34 @@ struct Geometry {
+   bool is_remake = false;
+   int visual_refmod_count = 0;
+   std::vector<int> pins;
++  // The first standalone audio. ABI 2 and 4 callers only ever supply one, and every consumer
++  // that predates ABI 5 reads this field, so it stays.
+   AudioGeometry standalone_audio;
++  // ABI 5. Every standalone reference audio in input order. Empty for ABI 2 and 4 callers;
++  // when non-empty, audios[0] mirrors standalone_audio.
++  std::vector<AudioGeometry> audios;
+   int target_audio_samples = 0;
+ 
+   bool has_guides() const noexcept { return !guides.empty(); }
+   bool has_keyframes() const noexcept { return has_first_frame || has_last_frame || !pins.empty(); }
+   const AudioGeometry& forced_audio() const noexcept { return guides.size() == 1 ? guides[0].audio : standalone_audio; }
++  // Every standalone audio, whether it arrived through the ABI 5 list or the single ABI 2/4
++  // field. Consumers that lay out or encode references iterate this.
++  std::vector<AudioGeometry> all_standalone_audio() const {
++    if (!audios.empty()) return audios;
++    return standalone_audio.cut > 0 ? std::vector<AudioGeometry>{standalone_audio} : std::vector<AudioGeometry>{};
++  }
+   int total_ref_audio_t() const noexcept {
+-    int total = standalone_audio.reference_t;
++    int total = 0;
++    for (const AudioGeometry& a : audios) total += a.reference_t;
++    if (audios.empty()) total += standalone_audio.reference_t;
+     for (const GuideGeometry& gg : guides) total += gg.audio.reference_t;
+     return total;
+   }
+   bool has_any_audio() const noexcept {
+     if (standalone_audio.cut > 0) return true;
++    for (const AudioGeometry& a : audios)
++      if (a.cut > 0) return true;
+     for (const GuideGeometry& gg : guides)
+       if (gg.audio.cut > 0) return true;
+     return false;
+@@ -186,6 +212,7 @@ struct Geometry {
+ 
+ std::vector<h3_picture> input_sheets(const h3_inputs& inputs);
+ std::vector<h3_video> input_guides(const h3_inputs& inputs);
++std::vector<h3_audio> input_audios(const h3_inputs& inputs);
+ AudioRef forced_audio_source(const h3_inputs& inputs);
+ 
+ Geometry geometry(const h3_inputs& inputs, const PackSettings& settings, const KeyframeInputs* keyframes = nullptr);
+diff --git a/native/src/plan/make.cpp b/native/src/plan/make.cpp
+index c41ca0b..65625df 100644
+--- a/native/src/plan/make.cpp
++++ b/native/src/plan/make.cpp
+@@ -9,6 +9,7 @@
+ #include "core/ring.h"
+ #include "kernels/attn/phases.h"
+ #include "kernels/attn/reuse.h"
++#include "kernels/attn/spark/reblock.h"
+ #include "plan/cache.h"
+ 
+ #include <algorithm>
+@@ -50,17 +51,39 @@ using parse::fail;
+ using parse::number;
+ 
+ constexpr int k_spark_min_sparse_rows = 17 * attn::tile;
+-constexpr int k_spark_max_sparse_rows = 16 * 8192;
++// Was 16 * 8192 = 131072, which is exactly `fanout * max_node_rows_unsupervised` from
++// spark/reblock.cu. At 1920x1088 / 243 frames the layout reports sparse_rows=146880, so every
++// step fell back to dense and Spark never ran ("plan spark_fallback=dense sparse_rows=146880
++// valid=[1088,131072]") — the banner still read "Spark fidelity", which is the CONFIGURED mode,
++// not the executed one.
++//
++// Raised once to 32 * 8192 = 262144, which made a 328-frame 1088x1920 layout (sparse_rows=239784)
++// reach Spark — and hit an illegal memory access in spark/route.cu:242, in the Spark attention's
++// OWN routing, not in reblock. So the row cap is not only a shared-memory question: the Spark
++// attention path itself is untested past some size, which is why upstream capped it at 131072.
++//
++// 146880 is the largest measured good size (a 209-frame 1088x1920 render ran Spark correctly).
++// 18 * 8192 = 147456 covers it with a little room, so Spark still runs for the sizes that are
++// proven, and anything larger takes the dense path instead of crashing.
++// Workspace cost of `keys` (heads * tiles * tiles * 2 bytes) at 56 heads: 470 MB at 131072 rows,
++// 590 MB at 146880.
++constexpr int k_spark_max_sparse_rows = 18 * 8192;
+ constexpr double k_ref_cache_auto_ratio = 0.35;
+ 
+ bool spark_rows_in_range(const plan::Layout& layout) {
+   const int sparse = spark::sparse_rows(layout);
+-  return sparse >= k_spark_min_sparse_rows && sparse <= k_spark_max_sparse_rows;
++  if (sparse < k_spark_min_sparse_rows || sparse > k_spark_max_sparse_rows) return false;
++  // The row range is not the binding constraint — per-node shared memory is. Without this, an
++  // eligible-but-too-large layout aborts the render instead of quietly running dense.
++  return attn::reblock_fits_device(sparse);
+ }
+ 
+ void log_spark_fallback(const plan::Layout& layout) {
+-  log("plan", "spark_fallback=dense sparse_rows=" + std::to_string(spark::sparse_rows(layout)) +
+-                  " valid=[" + std::to_string(k_spark_min_sparse_rows) + "," + std::to_string(k_spark_max_sparse_rows) + "]");
++  const int sparse = spark::sparse_rows(layout);
++  log("plan", "spark_fallback=dense sparse_rows=" + std::to_string(sparse) +
++                  " valid=[" + std::to_string(k_spark_min_sparse_rows) + "," + std::to_string(k_spark_max_sparse_rows) + "]" +
++                  (sparse >= k_spark_min_sparse_rows && sparse <= k_spark_max_sparse_rows
++                       ? " reason=shared_memory" : " reason=row_range"));
+ }
+ 
+ int cached_reuse_blocks(const ReuseCache* cache, int reusable, int max_blocks) {
+diff --git a/native/tests/cpu/engine_cache.cpp b/native/tests/cpu/engine_cache.cpp
+index 125d2f5..e70500e 100644
+--- a/native/tests/cpu/engine_cache.cpp
++++ b/native/tests/cpu/engine_cache.cpp
+@@ -231,7 +231,7 @@ int main() {
+       };
+       rm_enc.sound = [&](const h3_inputs&, const engine::Geometry& g) {
+         ++rm_sd;
+-        return engine::Sound{{}, {}, {std::vector<float>(std::size_t(64) * g.audio_t, 0.f), g.audio_t}};
++        return engine::Sound{{}, {}, {}, {std::vector<float>(std::size_t(64) * g.audio_t, 0.f), g.audio_t}};
+       };
+       rm_enc.keyframes = [&](const engine::KeyframeInputs&, const engine::Geometry&) {
+         ++rm_kf;
+diff --git a/native/tests/cpu/engine_codecopsd.cpp b/native/tests/cpu/engine_codecopsd.cpp
+index d41123a..c0251d4 100644
+--- a/native/tests/cpu/engine_codecopsd.cpp
++++ b/native/tests/cpu/engine_codecopsd.cpp
+@@ -89,6 +89,7 @@ struct PackCase {
+     e.sound = {{{std::vector<float>(std::size_t(32) * 2 * g.guides[0].audio.reference_t, 0.1f),
+                  g.guides[0].audio.reference_t}},
+                {},
++               {},
+                std::vector<float>(std::size_t(32) * 2 * g.audio_t, 0.1f),
+                g.audio_t};
+   }
+diff --git a/native/tests/cpu/engine_options.cpp b/native/tests/cpu/engine_options.cpp
+index e4aa3bc..3c4587d 100644
+--- a/native/tests/cpu/engine_options.cpp
++++ b/native/tests/cpu/engine_options.cpp
+@@ -531,7 +531,7 @@ int main() {
+                   "--window-rope", "bogus", "-o", (scratch / "out.mp4").string()},
+                  {"window-rope"});
+       {
+-        require(h3_abi_version() == 4u, "h3_abi_version == 4");
++        require(h3_abi_version() == 5u, "h3_abi_version == 5");
+         require(h3_inputs_bytes() == sizeof(h3_inputs), "h3_inputs_bytes");
+         require(h3_outputs_bytes() == sizeof(h3_outputs), "h3_outputs_bytes");
+         require(h3_picture_bytes() == sizeof(h3_picture), "h3_picture_bytes");
+@@ -596,7 +596,7 @@ int main() {
+ 
+       {
+         const CliResult ver = run_h3(h3_bin, {"--version"});
+-        require(ver.code == 0 && ver.output.find("sfumato tela " H3_VERSION " (abi v4)") != std::string::npos,
++        require(ver.code == 0 && ver.output.find("sfumato tela " H3_VERSION " (abi v5)") != std::string::npos,
+                 "--version output: " + ver.output);
+         const CliResult hlp = run_h3(h3_bin, {"--help"});
+         require(hlp.code == 0 && hlp.output.find("tela doctor") != std::string::npos &&

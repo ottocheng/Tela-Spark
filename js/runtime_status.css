@@ -1,0 +1,32 @@
+.tela-runtime-card {
+    box-sizing: border-box;
+    height: 100%;
+    overflow: auto;
+    padding: 10px 12px;
+    border: 1px solid var(--border-color, #45484e);
+    border-radius: 8px;
+    background: var(--comfy-menu-bg, #25262a);
+    color: var(--fg-color, #eee);
+    font: 13px/1.4 system-ui, sans-serif;
+}
+.tela-runtime-card [hidden] { display: none !important; }
+.tela-runtime-card strong { display: block; font-size: 14px; }
+.tela-runtime-card[data-state="ready"] strong { color: #63ce98; }
+.tela-runtime-card[data-state="checking"] strong { color: #82b8fd; }
+.tela-runtime-card[data-state="missing"] strong { color: #e7b56a; }
+.tela-runtime-card[data-state="error"] strong { color: #f09a9a; }
+.tela-runtime-card p { margin: 6px 0; overflow-wrap: anywhere; }
+.tela-runtime-card pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; font: inherit; }
+.tela-runtime-card code { display: block; overflow-wrap: anywhere; font-size: 11px; }
+.tela-runtime-card details { margin-top: 8px; }
+.tela-runtime-card summary { cursor: pointer; }
+.tela-runtime-card progress { width: 100%; height: 8px; margin: 8px 0 0; accent-color: #82b8fd; }
+.tela-runtime-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.tela-runtime-links a {
+    padding: 4px 9px;
+    color: inherit;
+    border: 1px solid var(--border-color, #666);
+    border-radius: 5px;
+    text-decoration: none;
+}
+.tela-runtime-links a:hover, .tela-runtime-links a:focus-visible { text-decoration: underline; }

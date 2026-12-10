@@ -1,0 +1,8 @@
+{
+  "version": "v0.5.1",
+  "source": {
+    "url": "https://github.com/sfumato-ai/tela",
+    "directory": "tela-v0.5.1-linux-aarch64",
+    "commit": "63118a0963d7bd734fa6f07fce010bf032485e5b"
+  }
+}

@@ -1,0 +1,11 @@
+# The Tela source tree, cloned here by install.py at the pinned tag and patched before building.
+# Its contents are upstream's, so they are never committed — the repository redistributes the
+# engine PATCH, not Tela itself. install.py creates this folder, so it needs no .gitkeep.
+tela/
+
+# Build output of install.py: the compiled runtime, ~100 MB and regenerable.
+.runtime/
+
+__pycache__/
+.pytest_cache/
+*.pyc

@@ -1,0 +1,6 @@
+# Tela-Spark needs no packages beyond ComfyUI's own dependencies: torch, numpy, safetensors,
+# Pillow and aiohttp are all in ComfyUI's requirements.txt. This file is here so ComfyUI Manager
+# and the registry have something to read, and so nothing is reinstalled over ComfyUI's pins.
+#
+# What pip cannot install is listed in README.md under "Requirements": the CUDA toolkit (nvcc),
+# CMake 3.28 or newer, Ninja (or make), git, and ffmpeg for the motion-context nodes.
