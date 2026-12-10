@@ -1,7 +1,7 @@
 # Tela-Spark
 
 Run [Sfumato Tela](https://github.com/sfumato-ai/tela) inside ComfyUI for MiniMax H3
-reference-to-video and first/last-frame-to-video.
+reference-to-video and first/last-frame-to-video on DGX Spark (aarch64).
 
 Tela is a separate CUDA engine, not a ComfyUI model loader. This pack starts a Tela process,
 hands it decoded tensors, and returns the resulting latent, audio and frames into the graph.
