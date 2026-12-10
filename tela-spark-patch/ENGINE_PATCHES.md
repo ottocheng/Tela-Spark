@@ -1,0 +1,263 @@
+# Tela engine patches
+
+`engine-abi5-adaln-full.patch` is applied to **sfumato-ai/tela v0.5.1**
+(`63118a0963d7bd734fa6f07fce010bf032485e5b`). It touches 22 files, +568 / −29.
+
+Apply it, then build:
+
+```bash
+git clone --depth 1 --branch v0.5.1 https://github.com/sfumato-ai/tela.git
+cd tela && git apply /path/to/tela-spark-patch/engine-abi5-adaln-full.patch
+cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=121
+cmake --build build --parallel 4
+cmake --install build --prefix <prefix>
+```
+
+`build.sh` in this folder does all of that, including the two steps at the end of this file that a
+hand build easily misses. `../install.py` does the same thing for the ComfyUI pack.
+
+## Why: the fusion turbo LoRA could not be used at all
+
+`minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors` is the best ref2v turbo
+LoRA for this engine. Unpatched Tela refused it in **every** mode, on every checkpoint:
+
+| mode | message |
+|---|---|
+| `fold` | `tensor 'diffusion_model.blocks.0.adaln_proj.linear.alpha' … names no linear of the model` |
+| `branch` | `contains DiT adapter weight overrides (such as pi-H3) and requires ':fold' on an INT8/BF16 base checkpoint` |
+
+Both messages are correct descriptions of the unpatched design, and together they are a dead end:
+`adaln_proj` is not a registered Linear, and `diff_b` is not a recognised tensor kind.
+
+### Root cause, from the source
+
+`native/src/models/h3/dit.cpp` `linears()` registered only four Linears per block —
+`attn.qkv_proj`, `attn.out_proj`, `mlp.fc1`, `mlp.fc2` — plus `condition_proj`.
+**`adaln_proj.linear` was absent**, because Tela precomputes it into a timestep-modulation table
+(`norm::project_adaln`) at runtime, so no Linear existed for a LoRA to fold onto.
+
+`native/src/lora/stack.cpp` recognised only `.lora_A/.lora_B`, `.lora_down/.lora_up` and `.alpha`.
+A `.diff_b` tensor therefore fell through to `is_overlay_tensor()` — which does not match it —
+and hit the hard throw. Meanwhile `native/src/models/h3/lora_policy.cpp` classified `.diff_b`
+as a **pi-H3 style DWD overlay**, which forced `:fold` for the whole file, which a pre-quantized
+NVFP4 checkpoint then refuses.
+
+### What the LoRA actually contains
+
+| | tensors | distinct modules | adaln modules | `diff_b` |
+|---|---:|---:|---:|---:|
+| fusion LoRA | 828 | **259** | **51** | 51 |
+
+The 51 `adaln_proj` modules carry every `diff_b` override — that is what "fusion" refers to.
+Stripping them (the abandoned approach) left 208 of 259 modules and removed all adapter overrides.
+
+## The patches
+
+**1. `native/src/lora/lora.h` + `stack.cpp` — recognise `diff_b`**
+
+New `DiffBEntry` and `Stack::diff_b`, plus `has_diff_b()` / `apply_diff_b()`. A `.diff_b` tensor is
+recorded against its target key instead of aborting the load.
+
+**2. `native/src/models/h3/lora_policy.cpp` — `diff_b` is not an overlay**
+
+`is_lora_tensor_name()` now also matches `.diff_b`, so the file is no longer classified as a DWD
+overlay and no longer forced to `:fold`.
+
+**3. `native/src/models/h3/dit.cpp` + `dit.h` — register `adaln_proj`**
+
+New `extra_linears()` and `all_lora_linears()`; the three `lora::open()` call sites in
+`pipeline.cpp` now pass `all_lora_linears()`.
+
+> `extra_linears()` is deliberately **separate** from `linears()`. `dit_weights.cpp` indexes
+> `linears()` **positionally** (`linears[i*4 + j]`, `refiner_idx = block_count * 4`), so appending
+> a fifth entry per block would shift every weight load. A first attempt did exactly that and had
+> to be reverted. `native/tests/cpu/model_linears.cpp` still asserts `linears().size() == 209`.
+
+Dimensions, verified against the checkpoint: `hidden = 5376`, `modalities = 3`, `curve_dim = 8`
+→ block adaln is `[6*3*5376, 8] = [96768, 8]`, final_layer adaln is `[2*5376, 8] = [10752, 8]`.
+`token_refiner` blocks have **no** adaln_proj in the checkpoint, so none is registered for them.
+
+**4. `native/src/models/h3/dit_weights.cpp` — fold onto adaln**
+
+New `upload_adaln_weight()`; `upload_adaln_bias()` now applies `diff_b`. Both are used by
+`load_block_header()` and by the `head_adaln` / `head_adaln_bias` load.
+
+They fold **regardless of the LoRA's apply mode**. That is the point: adaln_proj is stored
+verbatim and unquantized (bf16, listed in `dit_quantize.cpp`'s `verbatim_non_block_rel_names`), so
+folding it is as safe as on an unquantized checkpoint — while the quantized attention/MLP weights
+still have to take the `branch` path, which a pre-quantized checkpoint forces. A single apply mode
+cannot do both, so the adaln loader accepts either.
+
+**5. `native/include/h3/engine.h` + `geometry.cpp` + `codecs.cpp` + `cache.cpp` + `stages.h` — ABI 5**
+
+ABI 4's `h3_inputs` carried one standalone `audio` field, so `ref_audio_0..N` was impossible no
+matter what the node exposed. ABI 5 appends an array and a count while keeping the old field, so an
+ABI 2/4 caller is unaffected:
+
+```c
+typedef struct h3_audio {
+  const float* audio;
+  int audio_samples, audio_rate, audio_channels;
+} h3_audio;
+
+const struct h3_audio* audios;   /* ABI 5 */
+int audio_count;                 /* 0 = fall back to the legacy single audio */
+```
+
+`Geometry` gains `std::vector<AudioGeometry> audios` and `all_standalone_audio()`; `pack.cpp` emits
+one `Kind::ref_audio` segment per audio; `input_audios()` rejects a negative count, a count above
+`k_max_audios = 16`, and a null array, then falls back to the legacy field when `audio_count == 0`.
+
+`cache.cpp` needed a second look. It hashed only `standalone_audio`, so a run that differed from a
+cached one *only* in a later audio would hit the cache and reuse the wrong sound. Every audio now
+enters the sound digest and the audio count enters the prompt digest.
+
+**6. `native/src/models/h3/dit_weights.cpp` + `dit_weights_internal.h` — staging-buffer sizing**
+
+`block_header_bytes()` counted the adaln weight as one bf16 allocation. Under a LoRA that weight
+takes **three** in-block allocations — a float32 staging copy for the fold, the factors themselves,
+and the folded bf16 result:
+
+```cpp
+void* dev_w = l.alloc(count * sizeof(float));       // float32 staging
+void* dev_f = l.alloc(fbytes ? fbytes : 1);         // the LoRA factors
+void* to   = l.alloc(count * sizeof(__nv_bfloat16)); // the folded result
+```
+
+With `hidden = 5376`, `modalities = 3`, `curve_dim = 8` the adaln weight is 1.48 MiB as bf16 and
+2.95 MiB as float32, so every staged block overflowed the single-block buffer by **4.43 MiB plus
+the factors**:
+
+```
+model::load: unmapped block exceeds single-block staging buffer
+```
+
+The fix sizes the buffer against the largest header any block needs under the current LoRA stack:
+`block_header_bytes(const lora::Stack&, int i)` takes the LoRA-aware path, and `load_dit_blocks()`
+takes the max over blocks rather than using the no-LoRA header.
+
+> **This one only surfaces under memory pressure, and that is what made it look like an OOM.**
+> `pick_resident_blocks()` decides how many blocks stay resident; whatever does not fit goes
+> through the staging path, and only the staging path checks the buffer size. With plenty free,
+> every block is resident and the bug is invisible. On a 121.7 GB box the trigger was `MemFree`
+> sitting at 9.6 GB — which is *not* pressure at all, because 87.4 GB of that "used" memory is the
+> mmap'd safetensors weights sitting in reclaimable page cache. `MemAvailable` was 96.9 GB the
+> whole time. Stopping four CUDA services "fixed" it by coincidence: it nudged the resident count
+> past the threshold. The bug was in the size estimate, never in the memory.
+
+**7. `native/src/models/h3/dit_weights.cpp` — convert the adaln weight's dtype**
+
+`upload_adaln_weight()`'s **no-LoRA-factor** branch uploaded the raw tensor slice unconditionally.
+Both H3 checkpoints store `adaln_proj.linear.weight` as **F16** while the loader wants **bf16**,
+and both are two bytes per element — so nothing errors, and every value is reinterpreted. The
+pristine `upload<T>` template converts first; this branch did not:
+
+```cpp
+if (view.dtype == target_dtype) upload(l, to, res.file->slice(view));
+else { std::vector<T> converted(count); read_into(*res.file, res.name, converted.data(), count);
+       upload(l, to, converted.data(), bytes); }
+```
+
+It only bites when **no LoRA supplies adaln factors**, which is why Ref2VA was never affected: the
+fusion turbo LoRA has them, so it takes the fold branch, which already reads through `read_into`.
+FL2VA with the fl2v turbo LoRA — or with no LoRA at all — takes the broken branch, and every such
+render came out as pure noise. "FL2VA is broken" and "the loader mishandles dtype when no LoRA
+covers adaln" are the same statement, and the second is the useful one.
+
+Verified on a fresh seed at 0.33 MP: FL2VA produces a clean clip whose first frame is the source
+picture, and Ref2VA with the fusion turbo LoRA still attaches 208 factor pairs and renders
+unchanged.
+
+**8. `options.h` + `options.cpp` + `stages.h` + `pipeline.cpp` — `--canvas-latent`, `--canvas-strength`**
+
+Motion-context chaining normally pins the previous clip's *pixels*, which costs a VAE round trip per
+link — measured here as a uniform ~8 luma loss per join, so a chain darkens monotonically. With
+`--canvas-latent` the engine pins the previous render's own latent instead and skips `encode_canvas()`
+entirely.
+
+- Geometry must be explicit (`width`, `height`, `frames`), because the canvas video is what normally
+  supplies it; `--canvas-latent` and `--canvas` are mutually exclusive. A mask still applies.
+- `--canvas-strength` (0, 1] says how hard the pinned rows are enforced. `1.0` reproduces them
+  exactly, which also copies every artifact they carry. Below 1.0 the rows are blended toward noise
+  (`z' = a·z + (1−a)·noise`) and their timestep relabelled to match, so the model regenerates the
+  region guided by the previous clip instead of duplicating it.
+- The latent path makes the same `ensure_vram()` reservation the encode path would have made.
+  Skipping it left the decoder without headroom and it segfaulted.
+- The composite step is skipped: with a latent canvas there are no canvas pixels, so pasting
+  decoded frames back into them would both crash on the null pointer and be wrong.
+
+**9. `kernels/attn/spark/reblock.cu` + `reblock.h` + `plan/make.cpp` — Spark bounds from the device**
+
+Two constants decided whether sparse attention ran at all, and both were wrong for a 2K layout:
+
+- The planner's row cap was `16 × 8192 = 131072`. A 1920×1088 / 243-frame layout reports
+  `sparse_rows=146880`, so every step fell back to dense — while the banner still read
+  "Spark fidelity", which is the *configured* mode, not the executed one.
+- Raising it to `32 × 8192 = 262144` let a 328-frame 1088×1920 layout (239,784 rows) reach Spark and
+  die with an illegal memory access in `spark/route.cu` — in Spark's own routing, not in reblock.
+  So the cap is not only a shared-memory convenience: past some size the sparse path itself has
+  never been exercised.
+
+It is now `18 × 8192 = 147456`, the largest size measured good, and the per-node bound is derived
+rather than guessed. `level_layout()` ends with two terms that scale with the node's row count
+(`l.tag = l.ids + rows * sizeof(int)`, `l.forced = l.tag + rows`), so the level kernel's shared
+memory is ~constant + 5·rows: 78 KB at 8,192 rows, 98.9 KB at 12,416, 118 KB at 16,384. The device
+this was measured on reports a 99 KB `cudaDevAttrMaxSharedMemoryPerBlockOptin`, so 16,384 rows
+cannot launch.
+`max_rows_for_smem()` bisects `level_layout().total` against the device, `reblock_fits_device()`
+lets the planner fall back to dense *before* choosing Spark, and `launch_level()` raises a clear
+message instead of a CUDA error string. The fallback log line now says why:
+`reason=shared_memory` or `reason=row_range`.
+
+> An earlier version of this change shipped with a comment claiming the level kernel's shared
+> memory "stays ~18 KB whether a node holds 8192 or 32768 rows". That read one skipped term of the
+> layout function and was false; it is what broke every layout whose level ≥ 1 node exceeded ~12,416
+> rows.
+
+**10. `pipeline.cpp` — adaln width from the checkpoint header**
+
+The adaln projection width is checkpoint-specific (8 for pruned/NVFP4 H3, 2688 for MiniMax-H3
+Singularity v1.3). `adaln_in_of()` reads it from the safetensors header — mmap and JSON parse, no
+tensor data touched — and every `lora::open()` call site passes
+`all_lora_linears(adaln_in_of(checkpoint))`, so a LoRA trained against either layout resolves.
+
+## Result — the unmodified LoRA, no stripping
+
+```
+lora_branch attached 208 factor pairs (4663.8 MiB VRAM)
+    LoRAs      minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui 1.0 branch
+```
+
+208 is correct and is not the whole story: `attach_branches()` walks the ordinary linears only
+(51 blocks × 4 + 4). The 51 adaln pairs go through `upload_adaln_weight()` instead, so they never
+appear in that count. Both paths are needed, and the file's 259 pairs are all applied.
+
+Verified end to end at 1344×768 / 124 frames / 4 steps against the ComfyUI-native workflow on the
+same seed:
+
+```
+                              laplacian_var    hf_ratio
+ComfyUI MiniMax (bf16)              73.0      0.51587
+Tela (int8 convrot)                 85.8      0.53120
+```
+
+The sigma schedules match to 1.7e-08, so the LoRA is driven at exactly the noise levels it was
+trained for; the sharpness difference is quantisation, not sampling.
+
+## Abandoned: stripping the LoRA
+
+Stripping the 51 adaln modules was the workaround before the engine understood them. It is not
+used and should not be: it left 208 of 259 modules, and at 243 frames the consequence was 4 steps
+collapsing to noise and 6 steps leaving a flame-like glow around the head. The patch makes the full
+LoRA load natively.
+
+## Two things a hand build must also do
+
+**Install the whole runtime.** `bin/tela` and `lib/libh3.so` carry the ABI version independently.
+Copying only the library leaves `./tela --version` reporting *abi v4* while the library is ABI 5,
+and the caller then rejects the runtime it just built.
+
+**Copy the patched header.** `cmake --install` writes `include/`, but if the header is skipped or
+taken from upstream, a caller reading `runtime/include/h3/engine.h` computes an ABI-4 struct layout
+against an ABI-5 library and every read past `cfg_scale` lands in the wrong place. Both
+`build.sh` and `install.py` copy it and then check that it really declares ABI 5.
