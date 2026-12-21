@@ -951,7 +951,7 @@
     "seed": 67185064414744,
     "control_after_generate": "fixed",
     "vram_budget": "auto",
-    "video_shift": 12,
+    "video_shift": 9.0,
     "attention": "fp8",
     "sparse_attention": "fp8",
     "spark": "on",
