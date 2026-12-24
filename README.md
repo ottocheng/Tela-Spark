@@ -53,11 +53,10 @@ Two things make it more than a thin wrapper:
 ```bash
 cd ComfyUI/custom_nodes
 git clone https://github.com/ottocheng/Tela-Spark.git
-./install_tela_spark.sh          # or: cd Tela-Spark && python install.py
+./Tela-Spark/install_tela_spark.sh          # or: cd Tela-Spark && python install.py
 ```
 
-Either command runs `Tela-Spark/install.py`. If you cloned the pack by hand, `install.py` alone is
-enough; the wrapper in `custom_nodes/` only picks ComfyUI's interpreter for you.
+Either command runs `Tela-Spark/install.py`; the wrapper only picks ComfyUI's interpreter for you.
 
 What it does, in order:
 
@@ -87,7 +86,7 @@ gitignored, and the patch is the only Tela-derived file that ships.
 ### Check without building
 
 ```bash
-./install_tela_spark.sh --check      # or: python install.py --check
+./Tela-Spark/install_tela_spark.sh --check      # or: python install.py --check
 ```
 
 Reports the pack path, whether the runtime is built and which ABI it reports, and the same

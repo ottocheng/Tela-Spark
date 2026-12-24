@@ -9,3 +9,12 @@ tela/
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# Development notes and scratch output. The repository keeps only what someone needs to run the
+# examples or rebuild the runtime.
+/dev/
+*.log
+*.orig
+*.rej
+.venv/
+venv/
