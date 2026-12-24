@@ -1,7 +1,7 @@
 # Tela engine patches
 
 `engine-abi5-adaln-full.patch` is applied to **sfumato-ai/tela v0.5.1**
-(`63118a0963d7bd734fa6f07fce010bf032485e5b`). It touches 22 files, +568 / −29.
+(`63118a0963d7bd734fa6f07fce010bf032485e5b`). It touches 22 files, +560 / −38.
 
 Apply it, then build:
 
@@ -186,33 +186,37 @@ entirely.
 - The composite step is skipped: with a latent canvas there are no canvas pixels, so pasting
   decoded frames back into them would both crash on the null pointer and be wrong.
 
-**9. `kernels/attn/spark/reblock.cu` + `reblock.h` + `plan/make.cpp` — Spark bounds from the device**
+**9. `kernels/attn/spark/reblock.cu` + `reblock.h` + `plan/make.cpp` — Spark's row ceiling**
 
-Two constants decided whether sparse attention ran at all, and both were wrong for a 2K layout:
+Upstream caps the planner at `16 × 8192 = 131072` rows (`fanout × max_node_rows_unsupervised` from
+`reblock.cu`), so a 1920×1088 / 243-frame layout (`sparse_rows=146880`) fell back to dense while the
+banner still read "Spark fidelity", which is the *configured* mode. An earlier revision of this patch
+raised the cap to `18 × 8192 = 147456` and derived a per-node limit from the device. One real obstacle
+remained: `level_layout()` kept a node's row ids (4 bytes) and tags (1 byte) in shared memory, so a
+level-1 node needed ~constant + 5·rows — 98.9 KB at 12,416 rows, over GB10's 99 KB
+`cudaDevAttrMaxSharedMemoryPerBlockOptin` beyond that. A level-1 node holds rows/16, so no layout
+above about 198,600 rows could run Spark on this device, and a 209-frame remake (252,960 rows,
+15,808 per node) never did.
 
-- The planner's row cap was `16 × 8192 = 131072`. A 1920×1088 / 243-frame layout reports
-  `sparse_rows=146880`, so every step fell back to dense — while the banner still read
-  "Spark fidelity", which is the *configured* mode, not the executed one.
-- Raising it to `32 × 8192 = 262144` let a 328-frame 1088×1920 layout (239,784 rows) reach Spark and
-  die with an illegal memory access in `spark/route.cu` — in Spark's own routing, not in reblock.
-  So the cap is not only a shared-memory convenience: past some size the sparse path itself has
-  never been exercised.
+The ids now live in a global copy (`Carve::staged`, `heads × rows × 4` bytes) for every node without
+a teacher, which is every node a render runs. A node's shared memory is ~constant + 1 byte per row,
+the device allows about 62,000 rows, and the static bound is what binds:
+`max_node_rows_unsupervised = 32768`, so the planner cap is `16 × 32768 = 524288`.
+`reblock_fits_device()` and `max_rows_for_smem()` stay as the guard for devices with less shared
+memory, and the fallback log line still says why: `reason=shared_memory` or `reason=row_range`.
 
-It is now `18 × 8192 = 147456`, the largest size measured good, and the per-node bound is derived
-rather than guessed. `level_layout()` ends with two terms that scale with the node's row count
-(`l.tag = l.ids + rows * sizeof(int)`, `l.forced = l.tag + rows`), so the level kernel's shared
-memory is ~constant + 5·rows: 78 KB at 8,192 rows, 98.9 KB at 12,416, 118 KB at 16,384. The device
-this was measured on reports a 99 KB `cudaDevAttrMaxSharedMemoryPerBlockOptin`, so 16,384 rows
-cannot launch.
-`max_rows_for_smem()` bisects `level_layout().total` against the device, `reblock_fits_device()`
-lets the planner fall back to dense *before* choosing Spark, and `launch_level()` raises a clear
-message instead of a CUDA error string. The fallback log line now says why:
-`reason=shared_memory` or `reason=row_range`.
+> The ids cannot simply point at the permutation being written: `deal_to_children()` scatters into it
+> while the ids are still being read. That shortcut runs without any CUDA error and produces a
+> permutation that is not a bijection. The earlier "illegal memory access in `spark/route.cu`" came
+> from a different shortcut — an experiment that dropped the ids' shared-memory reservation without
+> giving them another home, so the level kernel wrote past its allocation.
 
-> An earlier version of this change shipped with a comment claiming the level kernel's shared
-> memory "stays ~18 KB whether a node holds 8192 or 32768 rows". That read one skipped term of the
-> layout function and was false; it is what broke every layout whose level ≥ 1 node exceeded ~12,416
-> rows.
+Verified on GB10: 146,880 rows at 56 heads (plain 209 frames) is bit-identical to the engine before
+this change; 252,960 rows at 28 heads (209-frame remake) and 436,560 rows at 14 heads (362-frame
+remake) run the whole chunked Spark path with a valid permutation, and the full path at 436,560 rows
+is clean under `compute-sanitizer memcheck`. At 252,960 × 28 heads Spark takes 2.19 s against dense
+6.54 s on synthetic activations. Attention scratch at 56 heads grows from 5.9 GB at 146,880 rows to
+10.8 GB at 252,960 and 20.8 GB at 436,560.
 
 **10. `pipeline.cpp` — adaln width from the checkpoint header**
 

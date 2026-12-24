@@ -71,6 +71,9 @@ What it does, in order:
 6. Prints an environment report: ffmpeg, the two ComfyUI core modules, and which of the model files
    the bundled examples name are missing.
 
+The installer leaves an existing runtime alone. After pulling a new engine patch, delete
+`.runtime/tela-v0.5.1-linux-aarch64` and run it again.
+
 The CUDA architecture comes from `TELA_CUDA_ARCH` if you set it, otherwise from the first visible
 CUDA device. Set it explicitly when you build on a machine whose GPU torch cannot see:
 
@@ -265,6 +268,11 @@ grep -E "spark_fallback|attention " <run>/tela.log
   cannot launch the node size).
 - No fallback line → Spark ran.
 
+The row window is **1088 to 524288** rows. A remake doubles the rows, because the guide video is
+encoded at the output's size and length: 209 frames at 1920×1088 is 126,480 rows of output and as many
+of guide, so 252,960. If a layout is outside the window, shorten the clip or give the guide video
+fewer pixels. To reach Spark within the first block while testing, set `spark_warmup` to 0.
+
 `vram_budget` caps what Tela may allocate (`auto`, `6gb`, `8gb`, `12gb`, `16gb`). Tela reads total
 device memory and can report more than the OS will actually hand out, so if a render is OOM-killed
 during load, lower it. CUDA allocates from `MemFree` rather than `MemAvailable`, so compare the two
@@ -370,7 +378,7 @@ milliseconds. Change the seed when you want a real run.
 
 ## What the engine patch adds
 
-`tela-spark-patch/engine-abi5-adaln-full.patch` — 22 files, +568 / −29 against v0.5.1.
+`tela-spark-patch/engine-abi5-adaln-full.patch` — 22 files, +560 / −38 against v0.5.1.
 [`tela-spark-patch/ENGINE_PATCHES.md`](tela-spark-patch/ENGINE_PATCHES.md) has the root cause, the
 arithmetic and the dead ends for each.
 
@@ -381,7 +389,7 @@ arithmetic and the dead ends for each.
 | 3 | LoRA-aware staging-buffer sizing | Sizing accounts for the tensors a LoRA adds, so `unmapped block exceeds single-block staging buffer` cannot appear under memory pressure. |
 | 4 | dtype conversion for the adaln weight | F16 adaln weights convert to the bf16 the loader wants; without it a LoRA-less FL2VA render is pure noise, silently, because both dtypes are two bytes per element. |
 | 5 | `--canvas-latent`, `--canvas-strength` | Pin the previous render's latent and skip the VAE round trip. |
-| 6 | Spark bounds derived from the device | The planner checks shared memory *before* choosing sparse attention, so an oversized layout runs dense instead of aborting the render; the fallback line says why. |
+| 6 | Spark's row ceiling raised to 524,288 rows | A 209-frame 1080p remake (252,960 rows) and a 15 s one (436,560) run Spark; before, anything above about 198,600 rows silently ran dense. |
 | 7 | adaln width read from the checkpoint header | A LoRA trained against either adaln layout resolves. |
 
 To build the engine without ComfyUI, use [`tela-spark-patch/build.sh`](tela-spark-patch/build.sh).

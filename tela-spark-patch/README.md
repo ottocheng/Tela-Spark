@@ -5,7 +5,7 @@ hand.
 
 | File | What it is |
 |---|---|
-| `engine-abi5-adaln-full.patch` | The patch. 22 files, +568 / −29, against **v0.5.1** (`63118a0963d7bd734fa6f07fce010bf032485e5b`). |
+| `engine-abi5-adaln-full.patch` | The patch. 22 files, +560 / −38, against **v0.5.1** (`63118a0963d7bd734fa6f07fce010bf032485e5b`). |
 | `ENGINE_PATCHES.md` | Why each change exists, with the measurements behind it. |
 | `build.sh` | Clone → patch → build → install → verify, for people who want the engine without ComfyUI. |
 | `NOTICE.md` | Upstream copyright and licence. Read it before redistributing anything built from this. |
@@ -41,8 +41,8 @@ python install.py            # from the pack folder; see the pack README
    bf16, and both are two bytes per element so nothing errors.
 5. **`--canvas-latent` and `--canvas-strength`** — pin the previous render's *latent* and skip the
    VAE round trip, which is what stops a motion-context chain darkening ~8 luma per link.
-6. **Spark bounds derived from the device** — the planner checks shared memory before choosing
-   sparse attention, so an oversized layout runs dense instead of aborting the render.
+6. **Spark's row ceiling raised to 524,288 rows** — a 209-frame 1080p remake (252,960 rows) and a
+   15 s one (436,560) run Spark; before, anything above about 198,600 rows silently ran dense.
 7. **adaln width read from the checkpoint header** — a LoRA trained against either adaln layout
    resolves.
 
