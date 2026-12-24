@@ -244,6 +244,7 @@ knobs, so these are the closest equivalents.
 | `attention` | `auto` | Sage attention precision. `auto` is fp8 on Blackwell, so `fp8` changes nothing there. |
 | `sparse_attention` | `off` | Precision of the sparse path; only used when Spark is on. |
 | `spark` | `on` | ComfyUI's BlockSparseAttention `spark-attn` method. |
+| `spark_tau` | `1.3` | Not used. Tela parses it and ignores it; it stays only so saved workflows keep their widget positions. |
 | `spark_warmup` | `0.2` | `start_percent` |
 | `spark_min_rows` | `12288` | `min_tokens` |
 | `spark_topk` | `0.2` | `keep_percent`, as a fraction. |
@@ -376,7 +377,7 @@ milliseconds. Change the seed when you want a real run.
 
 ## What the engine patch adds
 
-`tela-spark-patch/engine-abi5-adaln-full.patch` — 22 files, +560 / −38 against v0.5.1.
+`tela-spark-patch/engine-abi5-adaln-full.patch` — 22 files, +563 / −38 against v0.5.1.
 [`tela-spark-patch/ENGINE_PATCHES.md`](tela-spark-patch/ENGINE_PATCHES.md) has the root cause, the
 arithmetic and the dead ends for each.
 
@@ -387,7 +388,7 @@ arithmetic and the dead ends for each.
 | 3 | LoRA-aware staging-buffer sizing | Sizing accounts for the tensors a LoRA adds, so `unmapped block exceeds single-block staging buffer` cannot appear under memory pressure. |
 | 4 | dtype conversion for the adaln weight | F16 adaln weights convert to the bf16 the loader wants; without it a LoRA-less FL2VA render is pure noise, silently, because both dtypes are two bytes per element. |
 | 5 | `--canvas-latent`, `--canvas-strength` | Pin the previous render's latent and skip the VAE round trip. |
-| 6 | Spark's row ceiling raised to 524,288 rows | A 209-frame 1080p remake (252,960 rows) and a 15 s one (436,560) run Spark; before, anything above about 198,600 rows silently ran dense. |
+| 6 | Spark's row ceiling raised to 524,288 rows | The reblock runs at sizes it used to refuse, measured at the kernel level up to 436,560 rows (15 s of 1080p remake); before, anything above about 198,600 rows silently ran dense. |
 | 7 | adaln width read from the checkpoint header | A LoRA trained against either adaln layout resolves. |
 
 To build the engine without ComfyUI, use [`tela-spark-patch/build.sh`](tela-spark-patch/build.sh).

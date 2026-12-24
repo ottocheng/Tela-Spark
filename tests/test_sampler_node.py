@@ -42,15 +42,17 @@ class SamplerNodeTest(unittest.TestCase):
                     self.assertIs(port["default"], False)
                 self.assertEqual([port["id"] for port in schema.outputs], ["video_latent", "audio", "images"])
 
-    def test_spark_controls_name_the_comfy_counterpart_and_drop_tau(self):
+    def test_spark_controls_name_the_comfy_counterpart(self):
         for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
             with self.subTest(node=node.__name__):
                 ports = {port["id"]: port for port in node.define_schema().inputs}
-                # Tela parses spark-tau and never reads it, so the node must not offer it.
-                self.assertNotIn("spark_tau", ports)
                 # Tela's Spark is ComfyUI's BlockSparseAttention "spark-attn" method, not "sol-attn".
                 self.assertIn("spark-attn", ports["spark"]["tooltip"])
                 self.assertNotIn("sol-attn", ports["spark"]["tooltip"])
+                # spark_tau is dead in Tela but stays, advanced and labelled unused, so that saved
+                # workflows keep their widget positions.
+                self.assertTrue(ports["spark_tau"]["advanced"])
+                self.assertIn("Not used", ports["spark_tau"]["tooltip"])
 
     def test_an_old_workflow_that_still_sends_spark_tau_runs_without_it(self):
         with patch.object(sampler_node, "generate_latent", return_value=(
@@ -99,6 +101,30 @@ class SamplerNodeTest(unittest.TestCase):
             self.assertEqual(len(jobs), 1)
             self.assertEqual(jobs[0]["spark"], "on")
             self.assertNotIn("spark_tau", jobs[0])
+
+    def test_bundled_workflows_line_up_with_the_node_widgets(self):
+        """ComfyUI restores a saved workflow's widget values by position unless named restore is
+        switched on, so the examples must list the node's widgets in schema order, with the same
+        values positionally and by name."""
+        widget_types = {"Combo", "Float", "Int", "String", "Boolean"}
+        for node_type, node_class, path in (
+            ("TelaSparkRef2VASampler", sampler_node.TelaRef2VASampler, "TooT-Tela-Spark-Ref2VA.json"),
+            ("TelaSparkFL2VASampler", sampler_node.TelaFL2VASampler, "TooT-Tela-Spark-FL2VA.json"),
+        ):
+            with self.subTest(workflow=path):
+                names = []
+                for port in node_class.define_schema().inputs:
+                    if port["type"] in widget_types and not port.get("force_input"):
+                        names.append(port["id"])
+                        if port["id"] == "seed":
+                            names.append("control_after_generate")
+                workflow = json.loads((ROOT / "example_workflow" / path).read_text(encoding="utf-8"))
+                node = next(n for n in workflow["nodes"] if n.get("type") == node_type)
+                named, positional = node["widgets_values_named"], node["widgets_values"]
+                self.assertEqual(list(named), names)
+                self.assertEqual(len(positional), len(names))
+                for index, name in enumerate(names):
+                    self.assertEqual(positional[index], named[name], f"widget {index} ({name})")
 
     def test_extra_reference_audio_slots_are_appended_and_forwarded(self):
         """Slots 2 and 3 exist, sit last, and slot 1 keeps its original name."""

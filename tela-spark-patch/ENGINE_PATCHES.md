@@ -1,7 +1,7 @@
 # Tela engine patches
 
 `engine-abi5-adaln-full.patch` is applied to **sfumato-ai/tela v0.5.1**
-(`63118a0963d7bd734fa6f07fce010bf032485e5b`). It touches 22 files, +560 / −38.
+(`63118a0963d7bd734fa6f07fce010bf032485e5b`). It touches 22 files, +563 / −38.
 
 Apply it, then build:
 
@@ -211,11 +211,11 @@ memory, and the fallback log line still says why: `reason=shared_memory` or `rea
 > from a different shortcut — an experiment that dropped the ids' shared-memory reservation without
 > giving them another home, so the level kernel wrote past its allocation.
 
-Verified on GB10: 146,880 rows at 56 heads (plain 209 frames) is bit-identical to the engine before
-this change; 252,960 rows at 28 heads (209-frame remake) and 436,560 rows at 14 heads (362-frame
-remake) run the whole chunked Spark path with a valid permutation, and the full path at 436,560 rows
-is clean under `compute-sanitizer memcheck`. At 252,960 × 28 heads Spark takes 2.19 s against dense
-6.54 s on synthetic activations. Attention scratch at 56 heads grows from 5.9 GB at 146,880 rows to
+Verified on GB10 at the kernel level, on synthetic activations: 146,880 rows at 56 heads (243 frames)
+is bit-identical to the engine before this change; 252,960 rows at 28 heads (209-frame remake) and
+436,560 rows at 14 heads (362-frame remake) run the whole chunked Spark path with a valid permutation,
+and the full path at 436,560 rows is clean under `compute-sanitizer memcheck`. No production render
+at those sizes has been run yet. Attention scratch at 56 heads grows from 5.9 GB at 146,880 rows to
 10.8 GB at 252,960 and 20.8 GB at 436,560.
 
 **10. `pipeline.cpp` — adaln width from the checkpoint header**

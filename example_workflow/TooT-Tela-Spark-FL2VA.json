@@ -1204,6 +1204,15 @@
      "link": null
     },
     {
+     "localized_name": "spark_tau",
+     "name": "spark_tau",
+     "type": "FLOAT",
+     "widget": {
+      "name": "spark_tau"
+     },
+     "link": null
+    },
+    {
      "localized_name": "spark_warmup",
      "name": "spark_warmup",
      "type": "FLOAT",
@@ -1471,7 +1480,7 @@
     66,
     "randomize",
     "auto",
-    12,
+    9.0,
     "auto",
     "fp8",
     "on",
@@ -1516,6 +1525,7 @@
     "attention": "auto",
     "sparse_attention": "fp8",
     "spark": "on",
+    "spark_tau": 1.3,
     "spark_warmup": 0.2,
     "spark_min_rows": 12288,
     "spark_topk": 0.2,

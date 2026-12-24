@@ -69,7 +69,9 @@ def install_comfy_stubs():
     class _Port:
         @classmethod
         def Input(cls, name, **kwargs):
-            return {"id": name, **kwargs}
+            # "type" is the port kind, so a test can tell a widget (Combo/Float/Int/String/Boolean)
+            # from a socket (Image/Audio/Latent/...).
+            return {"id": name, "type": cls.__name__, **kwargs}
 
         @classmethod
         def Output(cls, name="", **kwargs):
@@ -130,22 +132,25 @@ def install_comfy_stubs():
         async def get_node_list(self):
             return []
 
+    def _port(kind):
+        return type(kind, (_Port,), {})
+
     io_mod = types.SimpleNamespace(
         ComfyNode=ComfyNode,
         Schema=Schema,
         NodeOutput=NodeOutput,
-        Custom=lambda name: _Port,
-        Combo=_Port,
-        Float=_Port,
-        Int=_Port,
-        String=_Port,
-        Boolean=_Port,
-        Image=_Port,
-        Video=_Port,
-        Audio=_Port,
-        Latent=_Port,
-        Conditioning=_Port,
-        MultiType=_Port,
+        Custom=lambda name: _port(name),
+        Combo=_port("Combo"),
+        Float=_port("Float"),
+        Int=_port("Int"),
+        String=_port("String"),
+        Boolean=_port("Boolean"),
+        Image=_port("Image"),
+        Video=_port("Video"),
+        Audio=_port("Audio"),
+        Latent=_port("Latent"),
+        Conditioning=_port("Conditioning"),
+        MultiType=_port("MultiType"),
         Autogrow=_Autogrow,
         Hidden=types.SimpleNamespace(prompt="prompt", unique_id="unique_id", extra_pnginfo="extra_pnginfo"),
     )

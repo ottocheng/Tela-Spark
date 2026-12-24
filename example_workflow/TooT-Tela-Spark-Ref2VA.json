@@ -628,6 +628,11 @@
      "link": null
     },
     {
+     "name": "spark_tau",
+     "type": "",
+     "link": null
+    },
+    {
      "name": "spark_warmup",
      "type": "",
      "link": null
@@ -905,7 +910,7 @@
     67185064414744,
     "fixed",
     "auto",
-    12,
+    9.0,
     "fp8",
     "fp8",
     "on",
@@ -950,6 +955,7 @@
     "attention": "fp8",
     "sparse_attention": "fp8",
     "spark": "on",
+    "spark_tau": 1.3,
     "spark_warmup": 0.2,
     "spark_min_rows": 12288,
     "spark_topk": 0.2,
