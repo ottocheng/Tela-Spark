@@ -15,6 +15,7 @@ It deliberately supports **only** Linux aarch64. On any other platform it does n
 so, rather than downloading an x86_64 archive that could never run.
 """
 
+import hashlib
 import json
 import os
 import platform
@@ -59,6 +60,13 @@ MODEL_FOLDERS = {
 # reference audio (ABI 4 had a single `audio` field), and mis-sizes the single-block staging buffer
 # under a LoRA. Without this file a fresh install builds a runtime that fails on all three.
 ENGINE_PATCH = Path(__file__).resolve().parent / "tela-spark-patch" / "engine-abi5-adaln-full.patch"
+
+# Written into a runtime after a build: the engine patch's hash and the commit it is applied to. An
+# existing runtime is reused only while its stamp equals the current one, so a pulled engine patch
+# reaches the machine without the runtime folder being deleted by hand.
+ENGINE_STAMP = "tela-spark-engine.txt"
+
+STALE_RUNTIME = "The runtime was not built from the engine patch this pack ships now."
 
 # Tela's own documented build, with one departure this tree forces.
 #
@@ -114,6 +122,23 @@ def runtime_directory(runtime_root, release):
 
 def is_complete(directory, required=REQUIRED_LINUX_FILES):
     return all((directory / name).is_file() for name in required)
+
+
+def engine_stamp(release):
+    """What a runtime must have been built from: the engine patch as shipped, and the commit it goes on."""
+    digest = hashlib.sha256(ENGINE_PATCH.read_bytes()).hexdigest()
+    return f"{digest}  {release.get('commit')}"
+
+
+def _engine_is_current(runtime, release):
+    """False unless the runtime carries the stamp of the engine patch this pack ships now.
+
+    A runtime built before stamps existed has none, so nothing is known about what it was built from.
+    """
+    try:
+        return (runtime / ENGINE_STAMP).read_text(encoding="utf-8") == engine_stamp(release)
+    except OSError:
+        return False
 
 
 def _run(command, *, cwd=None, env=None):
@@ -351,10 +376,12 @@ def build_runtime(runtime_root, release, source_root=None):
     so the repository still redistributes no Tela code.
     """
     destination = runtime_directory(runtime_root, release)
-    if is_complete(destination):
+    if is_complete(destination) and _engine_is_current(destination, release):
         print(f"[Tela-Spark] Runtime already prepared: {destination}", flush=True)
         _verify_runtime(destination, env=_cuda_environment())
         return destination
+    if is_complete(destination):
+        print(f"[Tela-Spark] {STALE_RUNTIME} Rebuilding.", flush=True)
 
     _require_tool("git", "Install git, then re-run.")
     _require_tool("cmake", "Install CMake 3.28 or newer, then re-run.")
@@ -441,6 +468,8 @@ def build_runtime(runtime_root, release, source_root=None):
                 "the wrong struct layout."
             )
 
+    (staged / ENGINE_STAMP).write_text(engine_stamp(release), encoding="utf-8")
+
     if not is_complete(staged):
         missing = [name for name in REQUIRED_LINUX_FILES if not (staged / name).is_file()]
         raise RuntimeError(
@@ -480,7 +509,11 @@ def main(*, offline_only=False):
         # Nothing to do at startup: building needs the network, and the Manager hook is the
         # right place for it. `backend.find_executable()` reports a missing runtime clearly.
         runtime_root = root / ".runtime"
-        if is_complete(runtime_directory(runtime_root, release)):
+        runtime = runtime_directory(runtime_root, release)
+        if is_complete(runtime):
+            if not _engine_is_current(runtime, release):
+                print(f"[Tela-Spark] {STALE_RUNTIME} Run `python install.py` from the plugin folder "
+                      "to rebuild it.", flush=True)
             return 0
         print(
             "[Tela-Spark] Tela runtime is not built yet. Run `python install.py` from the plugin "
@@ -524,6 +557,8 @@ def _status(root):
         destination = runtime_directory(root / ".runtime", release)
         if is_complete(destination):
             print(f"[Tela-Spark] Runtime: {destination}", flush=True)
+            if not _engine_is_current(destination, release):
+                print(f"[Tela-Spark] {STALE_RUNTIME} Run install.py to rebuild it.", flush=True)
             try:
                 _verify_runtime(destination, env=_cuda_environment())
             except Exception as error:

@@ -22,8 +22,8 @@ def write_release(plugin, *, version="v0.5.1", url="https://example.test/tela",
     }), encoding="utf-8")
 
 
-def fake_runtime(directory):
-    """Lay down the files `cmake --install` would produce."""
+def fake_runtime(directory, release=None):
+    """Lay down the files `cmake --install` would produce, and the build stamp when `release` is given."""
     for name in install.REQUIRED_LINUX_FILES:
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -34,6 +34,8 @@ def fake_runtime(directory):
                             encoding="utf-8")
         else:
             path.write_bytes(b"fixture")
+    if release is not None:
+        (directory / install.ENGINE_STAMP).write_text(install.engine_stamp(release), encoding="utf-8")
     return directory
 
 
@@ -79,12 +81,36 @@ class PlatformGateTest(unittest.TestCase):
 
 
 class BuildTest(unittest.TestCase):
+    RELEASE = {"version": "v0.5.1", "url": "https://example.test/tela",
+               "directory": "tela-v0.5.1-linux-aarch64"}
+
+    def build_with_fake_tools(self, root, release):
+        """Run build_runtime against a mocked toolchain.
+
+        Returns the runtime it settled on and whether it ran `cmake --install`, i.e. whether it built.
+        """
+        commands = []
+
+        def fake_run(command, *, cwd=None, env=None):
+            commands.append([str(part) for part in command])
+            if "--install" in command:
+                fake_runtime(pathlib.Path(command[command.index("--prefix") + 1]))
+
+        with patch.object(install, "_run", side_effect=fake_run), \
+             patch.object(install.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0)), \
+             patch.object(install, "_require_tool"), \
+             patch.object(install, "_require_cmake"), \
+             patch.object(install, "_generator_args", return_value=(["-G", "Ninja"], "Ninja")), \
+             patch.object(install, "_verify_runtime"):
+            target = install.build_runtime(root, release, root / "tela")
+        return target, any("--install" in command for command in commands)
+
     def test_complete_runtime_is_reused_without_building(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
-            release = {"version": "v0.5.1", "url": "https://example.test/tela",
-                       "directory": "tela-v0.5.1-linux-aarch64"}
-            fake_runtime(install.runtime_directory(root, release))
+            release = self.RELEASE
+            fake_runtime(install.runtime_directory(root, release), release)
             with patch.object(install, "_run") as run, patch.object(install, "_require_tool") as tool, \
                  patch.object(install, "_verify_runtime") as verify:
                 target = install.build_runtime(root, release, root / "tela")
@@ -225,6 +251,37 @@ class BuildTest(unittest.TestCase):
             self.assertTrue(install.is_complete(target))
             self.assertFalse((target / "bin" / "orphan.so").exists())
 
+    def test_a_complete_runtime_without_a_build_stamp_is_rebuilt(self):
+        # A runtime the installer built before stamps existed may predate the engine patch this pack
+        # ships, so nothing about it can be assumed.
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            fake_runtime(install.runtime_directory(root, self.RELEASE))
+            target, built = self.build_with_fake_tools(root, self.RELEASE)
+            self.assertTrue(built)
+            self.assertTrue(install._engine_is_current(target, self.RELEASE))
+
+    def test_a_built_runtime_records_what_it_was_built_from_and_is_reused_afterwards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            target, built = self.build_with_fake_tools(root, self.RELEASE)
+            self.assertTrue(built)
+            self.assertTrue(install._engine_is_current(target, self.RELEASE))
+            self.assertFalse(self.build_with_fake_tools(root, self.RELEASE)[1])
+
+    def test_a_runtime_built_from_another_engine_patch_is_rebuilt(self):
+        # A pulled engine patch has to reach the machine without the runtime folder being deleted by hand.
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            target, built = self.build_with_fake_tools(root, self.RELEASE)
+            self.assertTrue(built)
+            other_patch = root / "other.patch"
+            other_patch.write_bytes(b"diff --git a/other b/other\n")
+            with patch.object(install, "ENGINE_PATCH", other_patch):
+                self.assertTrue(self.build_with_fake_tools(root, self.RELEASE)[1])
+                self.assertTrue(install._engine_is_current(target, self.RELEASE))
+            self.assertFalse(install._engine_is_current(target, self.RELEASE))
+
 
 class CudaEnvironmentTest(unittest.TestCase):
     def test_cuda_home_is_inferred_when_present(self):
@@ -248,6 +305,10 @@ class StartupTest(unittest.TestCase):
         source = pathlib.Path(install.__file__).parent
         for name in ("install.py", "prestartup_script.py"):
             shutil.copyfile(source / name, plugin / name)
+        # The script runs its copy of install.py, which takes the engine patch from beside itself.
+        patch = plugin / install.ENGINE_PATCH.relative_to(source)
+        patch.parent.mkdir(parents=True)
+        shutil.copyfile(install.ENGINE_PATCH, patch)
         return plugin / "prestartup_script.py"
 
     def test_startup_never_builds(self):
@@ -270,7 +331,7 @@ class StartupTest(unittest.TestCase):
             script = self.startup_script(plugin)
             release = install.load_runtime_release(plugin)
             self.assertIsNotNone(release)
-            fake_runtime(install.runtime_directory(plugin / ".runtime", release))
+            fake_runtime(install.runtime_directory(plugin / ".runtime", release), release)
             out = io.StringIO()
             with patch.object(sys, "platform", "linux"), \
                  patch("platform.machine", return_value="aarch64"), \
@@ -278,6 +339,21 @@ class StartupTest(unittest.TestCase):
                 runpy.run_path(str(script))
             build.assert_not_called()
             self.assertEqual(out.getvalue(), "")
+
+    def test_startup_says_when_the_runtime_predates_the_engine_patch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plugin = pathlib.Path(folder)
+            write_release(plugin)
+            script = self.startup_script(plugin)
+            fake_runtime(install.runtime_directory(plugin / ".runtime", install.load_runtime_release(plugin)))
+            out = io.StringIO()
+            with patch.object(sys, "platform", "linux"), \
+                 patch("platform.machine", return_value="aarch64"), \
+                 patch.object(install, "build_runtime") as build, redirect_stdout(out):
+                runpy.run_path(str(script))
+            build.assert_not_called()
+            self.assertIn("engine patch", out.getvalue())
+            self.assertIn("python install.py", out.getvalue())
 
 
 class MainFailureTest(unittest.TestCase):
@@ -544,7 +620,7 @@ class StatusTest(unittest.TestCase):
             plugin = pathlib.Path(folder)
             write_release(plugin)
             release = install.load_runtime_release(plugin)
-            fake_runtime(install.runtime_directory(plugin / ".runtime", release))
+            fake_runtime(install.runtime_directory(plugin / ".runtime", release), release)
             out = io.StringIO()
             with patch.object(sys, "platform", "linux"), \
                  patch("platform.machine", return_value="aarch64"), \
@@ -554,6 +630,24 @@ class StatusTest(unittest.TestCase):
                 self.assertEqual(install._status(plugin), 0)
             build.assert_not_called()
             self.assertIn("abi v5", out.getvalue())
+            self.assertNotIn("engine patch", out.getvalue())
+
+    def test_check_reports_a_runtime_that_predates_the_engine_patch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plugin = pathlib.Path(folder)
+            write_release(plugin)
+            release = install.load_runtime_release(plugin)
+            fake_runtime(install.runtime_directory(plugin / ".runtime", release))
+            out = io.StringIO()
+            with patch.object(sys, "platform", "linux"), \
+                 patch("platform.machine", return_value="aarch64"), \
+                 patch.object(install, "build_runtime") as build, \
+                 patch.object(install.subprocess, "run", return_value=subprocess.CompletedProcess(
+                     [], 0, stdout="sfumato tela 0.5.1 (abi v5)\n")), redirect_stdout(out):
+                self.assertEqual(install._status(plugin), 0)
+            build.assert_not_called()
+            self.assertIn("engine patch", out.getvalue())
+            self.assertIn("install.py", out.getvalue())
 
 
 if __name__ == "__main__":

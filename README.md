@@ -67,12 +67,16 @@ What it does, in order:
 3. Configures with Ninja (or Makefiles if Ninja is missing), builds, and installs into
    `Tela-Spark/.runtime/tela-v0.5.1-linux-aarch64`.
 4. Copies the patched `engine.h` into the runtime and checks it declares ABI 5.
-5. Starts the runtime once (`bin/tela --version`) and requires it to report `abi v5`.
-6. Prints an environment report: ffmpeg, the two ComfyUI core modules, and which of the model files
+5. Writes the engine patch's hash and the pinned commit into the runtime (`tela-spark-engine.txt`).
+6. Starts the runtime once (`bin/tela --version`) and requires it to report `abi v5`.
+7. Prints an environment report: ffmpeg, the two ComfyUI core modules, and which of the model files
    the bundled examples name are missing.
 
-The installer leaves an existing runtime alone. After pulling a new engine patch, delete
-`.runtime/tela-v0.5.1-linux-aarch64` and run it again.
+An existing runtime is reused only while it was built from the engine patch in this checkout. A
+runtime with no stamp or a different one is rebuilt, incrementally, because `tela/` and its build
+folder are kept. That is what carries a pulled engine patch to the machine, and it happens once for
+a runtime built before 25 Dec 2026, which has no stamp. Until then ComfyUI's log says
+`The runtime was not built from the engine patch this pack ships now`.
 
 The CUDA architecture comes from `TELA_CUDA_ARCH` if you set it, otherwise from the first visible
 CUDA device. Set it explicitly when you build on a machine whose GPU torch cannot see:
@@ -442,7 +446,7 @@ cd ComfyUI/custom_nodes/Tela-Spark
 | Node does nothing after a re-queue | ComfyUI cached the previous latent for identical inputs. Change the seed. |
 | `text_evictions=1` in the log | Expected. The text encoder is released after encoding to save memory. |
 | Motion-context node fails with an ffmpeg message | `ffmpeg`/`ffprobe` are not on the ComfyUI process's `PATH`. |
-| `Runtime already prepared` after pulling a new engine patch | The installer leaves an existing runtime alone. Delete `.runtime/tela-v0.5.1-linux-aarch64` and run it again. |
+| `The runtime was not built from the engine patch this pack ships now` in ComfyUI's log | A pull brought a new engine patch, or the runtime predates build stamps. Run `./install_tela_spark.sh`; it rebuilds the runtime. |
 | Render fails on `attn=fp4` or `mma_fp4` | fp4 attention needs Blackwell (sm_120/121). Set `attention` and `sparse_attention` to `fp8` or `int8`. |
 | Sampler widgets load with shifted values, or the queue rejects them | The workflow was saved before `spark_tau` was removed (25 Dec 2026). Run `python scripts/resync_workflows.py <workflow.json>` with ComfyUI's Python, then reload it. |
 
