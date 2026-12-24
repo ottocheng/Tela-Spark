@@ -49,23 +49,8 @@ class SamplerNodeTest(unittest.TestCase):
                 # Tela's Spark is ComfyUI's BlockSparseAttention "spark-attn" method, not "sol-attn".
                 self.assertIn("spark-attn", ports["spark"]["tooltip"])
                 self.assertNotIn("sol-attn", ports["spark"]["tooltip"])
-                # spark_tau is dead in Tela but stays, advanced and labelled unused, so that saved
-                # workflows keep their widget positions.
-                self.assertTrue(ports["spark_tau"]["advanced"])
-                self.assertIn("Not used", ports["spark_tau"]["tooltip"])
-
-    def test_an_old_workflow_that_still_sends_spark_tau_runs_without_it(self):
-        with patch.object(sampler_node, "generate_latent", return_value=(
-            {"samples": torch.zeros((1, 24, 12, 32, 20))}, {"waveform": torch.zeros((1, 2, 52000)), "sample_rate": 32000},
-            torch.zeros((39, 512, 320, 3), dtype=torch.float32),
-        )) as gen_mock:
-            sampler_node.TelaFL2VASampler.execute(
-                samples={"samples": torch.zeros((1, 24, 12, 32, 20))}, start_from="empty latent",
-                checkpoint="ckpt.safetensors", prompt="hello", sampler="euler", steps=6, denoise=1.0,
-                seed=66, vram_budget="auto", text_encoder="enc.safetensors",
-                video_vae="minimax_h3_video_vae_int8_convrot.safetensors", audio_vae="aud.safetensors",
-                spark_tau=1.3)
-        self.assertNotIn("spark_tau", gen_mock.call_args.kwargs)
+                # Tela parses spark-tau and never reads it, so the node must not offer it.
+                self.assertNotIn("spark_tau", ports)
 
     def test_latent_job_carries_no_spark_tau(self):
         with tempfile.TemporaryDirectory() as folder:

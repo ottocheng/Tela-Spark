@@ -211,9 +211,6 @@ def sampler_schema(node_id, display_name, model_type):
                                "BlockSparseAttention calls 'spark-attn'. ON by default. Falls back "
                                "to dense by itself when the sparse row count is outside "
                                "[1088, 524288], during warmup, or below spark_min_rows."),
-        io.Float.Input("spark_tau", default=1.3, min=0.01, max=100.0, step=0.01, advanced=True,
-                       tooltip="Not used. Tela parses spark-tau and ignores it; the socket stays "
-                               "so saved workflows keep their widget positions."),
         io.Float.Input("spark_warmup", default=0.2, min=0.0, max=1.0, step=0.01,
                        tooltip="Fraction of steps that stay dense (BlockSparseAttention "
                                "start_percent)."),
@@ -343,9 +340,6 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
     # takes only on/off while the node's default is `auto`, so an untouched widget would otherwise
     # fail the render with "preload-codecs=auto: on or off".
     passthrough = engine_passthrough_values(passthrough)
-    # spark_tau is deprecated: Tela parses it and ignores it. It stays in the schema only so saved
-    # workflows keep their widget positions, so it must not reach the engine options.
-    passthrough.pop("spark_tau", None)
     refmod = passthrough.pop("refmod", None)
     # The nine reference pictures are explicit sockets, so they arrive in **passthrough. They
     # must be taken out before passthrough is handed to the engine as options.

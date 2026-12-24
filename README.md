@@ -222,9 +222,15 @@ audio only.
 
 The sockets are ordered `ref_image_`, then `ref_audio_`, then `ref_video_`, then
 `ref_video_audio_`. ComfyUI's own node puts the standalone audios last; the pairing rule is the
-same either way, only the canvas order differs. `scripts/resync_workflows.py` rebuilds a workflow's
-input list from the schema and carries links across by name, so reordering never mis-wires a saved
-workflow.
+same either way, only the canvas order differs. `scripts/resync_workflows.py` rebuilds both
+samplers' input lists from the schema and carries links across by name, so reordering never
+mis-wires a saved workflow. It also drops widgets the samplers no longer have (`spark_tau` was
+removed on 25 Dec 2026) from the saved values. Run it with ComfyUI's Python and reload the
+workflow:
+
+```bash
+python scripts/resync_workflows.py path/to/workflow.json
+```
 | `source_audio` | Force this soundtrack onto the output instead of generating one. Ignored with `input latent`. |
 | `refmod` | Reference modifier, one per line, each `name|path[:strength[:copies]]`. Lines accumulate in order; a single `none` or `off` clears them. |
 
@@ -246,7 +252,6 @@ knobs, so these are the closest equivalents.
 | `attention` | `fp4` | Sage attention precision. `fp4` is NVFP4 and needs Blackwell (sm_120/121); `auto` and `fp8` are the same as each other on older GPUs. |
 | `sparse_attention` | `fp4` | Precision of the sparse path; only used when Spark is on. |
 | `spark` | `on` | ComfyUI's BlockSparseAttention `spark-attn` method. |
-| `spark_tau` | `1.3` | Not used. Tela parses it and ignores it; it stays only so saved workflows keep their widget positions. |
 | `spark_warmup` | `0.2` | `start_percent` |
 | `spark_min_rows` | `12288` | `min_tokens` |
 | `spark_topk` | `0.2` | `keep_percent`, as a fraction. |
@@ -439,7 +444,7 @@ cd ComfyUI/custom_nodes/Tela-Spark
 | Motion-context node fails with an ffmpeg message | `ffmpeg`/`ffprobe` are not on the ComfyUI process's `PATH`. |
 | `Runtime already prepared` after pulling a new engine patch | The installer leaves an existing runtime alone. Delete `.runtime/tela-v0.5.1-linux-aarch64` and run it again. |
 | Render fails on `attn=fp4` or `mma_fp4` | fp4 attention needs Blackwell (sm_120/121). Set `attention` and `sparse_attention` to `fp8` or `int8`. |
-| `spark_tau` is still on the node | It is not used. It stays so saved workflows keep their widget positions. |
+| Sampler widgets load with shifted values, or the queue rejects them | The workflow was saved before `spark_tau` was removed (25 Dec 2026). Run `python scripts/resync_workflows.py <workflow.json>` with ComfyUI's Python, then reload it. |
 
 ---
 
