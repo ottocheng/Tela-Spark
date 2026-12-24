@@ -242,13 +242,12 @@ knobs, so these are the closest equivalents.
 
 | Input | Default | Counterpart |
 |---|---|---|
-| `attention` | `auto` | Sage attention precision. `fp8` is native on Blackwell, so it changes nothing there. |
+| `attention` | `auto` | Sage attention precision. `auto` is fp8 on Blackwell, so `fp8` changes nothing there. |
 | `sparse_attention` | `off` | Precision of the sparse path; only used when Spark is on. |
-| `spark` | `on` | Tela's sparse-attention plan (`sol-attn`). |
-| `spark_tau` | `1.3` | `selection.tau` |
+| `spark` | `on` | ComfyUI's BlockSparseAttention `spark-attn` method. |
 | `spark_warmup` | `0.2` | `start_percent` |
 | `spark_min_rows` | `12288` | `min_tokens` |
-| `spark_topk` | `0.2` | Fraction of keys each query attends to. |
+| `spark_topk` | `0.2` | `keep_percent`, as a fraction. |
 | `qkv_chunk` | `auto` | Chunk size; Tela turns it on above ~32k rows. |
 
 `spark` and `sparse_attention` are different things: `spark` **enables** the sparse plan,

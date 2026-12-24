@@ -207,18 +207,18 @@ def sampler_schema(node_id, display_name, model_type):
                        tooltip="Precision for the sparse (Spark) attention path. Only used when "
                                "Spark is on. Spark plans run on mma_int8, mma_fp8 or mma_fp4."),
         io.Combo.Input("spark", options=["off", "on"], default="on",
-                       tooltip="Tela's Spark sparse-attention plan (was BlockSparseAttention "
-                               "'sol-attn'). ON by default, matching the ComfyUI-native workflows. "
-                               "Falls back to dense by itself when the sparse row count is "
-                               "outside [17*tile, 16*8192], during warmup, or below spark_min_rows."),
-        io.Float.Input("spark_tau", default=1.3, min=0.01, max=100.0, step=0.01,
-                       tooltip="Spark tau (was BlockSparseAttention selection.tau = 1.3)."),
+                       tooltip="Tela's Spark sparse attention, the method ComfyUI's "
+                               "BlockSparseAttention calls 'spark-attn'. ON by default. Falls back "
+                               "to dense by itself when the sparse row count is outside "
+                               "[1088, 524288], during warmup, or below spark_min_rows."),
         io.Float.Input("spark_warmup", default=0.2, min=0.0, max=1.0, step=0.01,
-                       tooltip="Fraction of steps that stay dense (was start_percent = 0.2)."),
+                       tooltip="Fraction of steps that stay dense (BlockSparseAttention "
+                               "start_percent)."),
         io.Int.Input("spark_min_rows", default=12288, min=0, max=1048576,
-                     tooltip="Minimum rows before Spark engages (was min_tokens = 12288)."),
+                     tooltip="Minimum rows before Spark engages (BlockSparseAttention min_tokens)."),
         io.Float.Input("spark_topk", default=0.2, min=0.01, max=0.99, step=0.01,
-                     tooltip="Fraction of keys each query attends to in the sparse plan."),
+                     tooltip="Fraction of key blocks each query block keeps exactly "
+                     "(BlockSparseAttention keep_percent, as a fraction)."),
         io.Combo.Input("qkv_chunk", options=["auto", "off", "4096", "8192", "12288", "16384"],
                        default="auto",
                        tooltip="QKV chunk size. 'auto' lets Tela pick; it turns on above ~32k rows."),
@@ -333,7 +333,7 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
               video_shift=12.0,
               text_encoder=None, video_vae=None, audio_vae=None, *, allow_auto_vae=False, vae_tileshare=False,
               force_single_pass=False, attention="auto", sparse_attention="off", qkv_chunk="auto",
-              spark="on", spark_tau=1.3, spark_warmup=0.2, spark_min_rows=12288, spark_topk=0.2,
+              spark="on", spark_warmup=0.2, spark_min_rows=12288, spark_topk=0.2,
               **passthrough):
     # RefMod is a plain string; everything else comes from the ENGINE_PASSTHROUGH widgets.
     # Drop every passthrough left at its default before it reaches the engine. `--preload-codecs`
@@ -430,7 +430,7 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
             text_encoder=text_encoder, video_vae=video_vae, audio_vae=audio_vae, preview=return_images,
             vae_tileshare=vae_tileshare, force_single_pass=force_single_pass,
             attention=attention, sparse_attention=sparse_attention, qkv_chunk=qkv_chunk,
-            spark=spark, spark_tau=spark_tau, spark_warmup=spark_warmup,
+            spark=spark, spark_warmup=spark_warmup,
             spark_min_rows=spark_min_rows, spark_topk=spark_topk,
             engine_options=passthrough, refmod=refmod,
         )

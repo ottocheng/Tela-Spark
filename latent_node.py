@@ -42,7 +42,7 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
                     video_shift=12.0, audio_mode="generate", text_encoder="auto", video_vae="auto", audio_vae="auto",
                     vae_tileshare=False, force_single_pass=False,
                     attention="auto", sparse_attention="off", qkv_chunk="auto",
-                    spark="on", spark_tau=1.3, spark_warmup=0.2, spark_min_rows=12288, spark_topk=0.2):
+                    spark="on", spark_warmup=0.2, spark_min_rows=12288, spark_topk=0.2):
     executable = find_executable()
     library = find_h3_library(executable)
     tokenizer = runtime_root(executable) / "assets" / "qwen2-tokenizer"
@@ -133,7 +133,7 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
             "force_single_pass": force_single_pass,
             "attention": attention, "sparse_attention": sparse_attention,
             "qkv_chunk": qkv_chunk,
-            "spark": spark, "spark_tau": spark_tau, "spark_warmup": spark_warmup,
+            "spark": spark, "spark_warmup": spark_warmup,
             "spark_min_rows": spark_min_rows, "spark_topk": spark_topk,
             "progress_file": str(progress_file),
             **media,

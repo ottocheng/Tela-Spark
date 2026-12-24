@@ -210,7 +210,7 @@ def generation_options(job):
     ]
     options.extend(model_quant_options(job["checkpoint"], job["text_encoder"]))
     # Attention, mapped from the ComfyUI-native workflow's PathchSageAttentionKJ ("auto") and
-    # BlockSparseAttention ("sol-attn", min_tokens=12288). Tela expresses these as attention
+    # BlockSparseAttention ("spark-attn", min_tokens=12288). Tela expresses these as attention
     # precision and QKV chunking rather than the same knobs, so "auto"/"off" leave its defaults.
     if job.get("attention") and job["attention"] != "auto":
         options.append(f"quant=attn={job['attention']}")
@@ -219,11 +219,10 @@ def generation_options(job):
     if job.get("qkv_chunk") and job["qkv_chunk"] != "auto":
         options.append(f"qkv-chunk={job['qkv_chunk']}")
     # Tela's Spark sparse-attention plan — the counterpart of the ComfyUI-native workflow's
-    # BlockSparseAttention ("sol-attn"). Its defaults already match that node
+    # BlockSparseAttention ("spark-attn"). Its defaults already match that node
     # (warmup 0.2, min_rows 12288), so only non-default values are emitted.
     if job.get("spark", "on") == "on":
         options.append("spark=on")
-        options.append(f"spark-tau={job.get('spark_tau', 1.3):g}")
         options.append(f"spark-warmup={job.get('spark_warmup', 0.2):g}")
         options.append(f"spark-min-rows={int(job.get('spark_min_rows', 12288))}")
         options.append(f"spark-topk={job.get('spark_topk', 0.2):g}")

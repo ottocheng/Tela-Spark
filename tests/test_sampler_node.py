@@ -42,6 +42,64 @@ class SamplerNodeTest(unittest.TestCase):
                     self.assertIs(port["default"], False)
                 self.assertEqual([port["id"] for port in schema.outputs], ["video_latent", "audio", "images"])
 
+    def test_spark_controls_name_the_comfy_counterpart_and_drop_tau(self):
+        for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
+            with self.subTest(node=node.__name__):
+                ports = {port["id"]: port for port in node.define_schema().inputs}
+                # Tela parses spark-tau and never reads it, so the node must not offer it.
+                self.assertNotIn("spark_tau", ports)
+                # Tela's Spark is ComfyUI's BlockSparseAttention "spark-attn" method, not "sol-attn".
+                self.assertIn("spark-attn", ports["spark"]["tooltip"])
+                self.assertNotIn("sol-attn", ports["spark"]["tooltip"])
+
+    def test_an_old_workflow_that_still_sends_spark_tau_runs_without_it(self):
+        with patch.object(sampler_node, "generate_latent", return_value=(
+            {"samples": torch.zeros((1, 24, 12, 32, 20))}, {"waveform": torch.zeros((1, 2, 52000)), "sample_rate": 32000},
+            torch.zeros((39, 512, 320, 3), dtype=torch.float32),
+        )) as gen_mock:
+            sampler_node.TelaFL2VASampler.execute(
+                samples={"samples": torch.zeros((1, 24, 12, 32, 20))}, start_from="empty latent",
+                checkpoint="ckpt.safetensors", prompt="hello", sampler="euler", steps=6, denoise=1.0,
+                seed=66, vram_budget="auto", text_encoder="enc.safetensors",
+                video_vae="minimax_h3_video_vae_int8_convrot.safetensors", audio_vae="aud.safetensors",
+                spark_tau=1.3)
+        self.assertNotIn("spark_tau", gen_mock.call_args.kwargs)
+
+    def test_latent_job_carries_no_spark_tau(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            fake_exe = root / "runtime" / "bin" / "tela"
+            fake_exe.parent.mkdir(parents=True)
+            fake_exe.write_bytes(b"exe")
+            (fake_exe.parent.parent / "lib").mkdir()
+            (fake_exe.parent.parent / "lib" / "libh3.so").write_bytes(b"library")
+            tok = root / "runtime" / "assets" / "qwen2-tokenizer"
+            tok.mkdir(parents=True)
+            (tok / "vocab.json").write_text("{}", encoding="utf-8")
+            jobs = []
+
+            def fake_latent_process(cmd, output, *_args, **_kwargs):
+                jobs.append(json.loads(pathlib.Path(cmd[2]).read_text(encoding="utf-8")))
+                output.with_suffix(".log").write_text("stages sample_ms=12.3\n", encoding="utf-8")
+                np.savez(
+                    output,
+                    latent=np.zeros((24, 12, 32, 20), dtype=np.float32),
+                    audio=np.zeros((52000, 2), dtype=np.float32),
+                    audio_rate=np.int64(32000),
+                    frames=np.zeros((39, 512, 320, 3), dtype=np.uint8),
+                )
+
+            with patch.object(latent_node, "find_executable", return_value=fake_exe), \
+                 patch.object(latent_node.folder_paths, "get_temp_directory", return_value=str(root / "temp")), \
+                 patch.object(latent_node.folder_paths, "get_full_path_or_raise", return_value=str(fake_exe)), \
+                 patch.object(latent_node, "resolve_weight", return_value=fake_exe), \
+                 patch.object(latent_node, "run_output_process", side_effect=fake_latent_process):
+                latent_node.generate_latent("ckpt.safetensors", "prompt", (320, 512, 39), 1, "auto", "euler", "1,0",
+                                            (), [], None, None)
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["spark"], "on")
+            self.assertNotIn("spark_tau", jobs[0])
+
     def test_extra_reference_audio_slots_are_appended_and_forwarded(self):
         """Slots 2 and 3 exist, sit last, and slot 1 keeps its original name."""
         # nodes.py needs ComfyUI's folder_paths, so it has to go through the stub loader rather

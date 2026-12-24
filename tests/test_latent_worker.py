@@ -45,6 +45,18 @@ class TelaLatentTest(unittest.TestCase):
         self.assertIn("shift=6/3", latent_worker.generation_options(job))
         self.assertIn("audio=forced", latent_worker.generation_options(job))
 
+    def test_spark_options_carry_no_tau(self):
+        # Tela parses spark-tau and never reads it, so the worker must not send it. A job written by
+        # an older workflow may still carry the key.
+        job = dict(checkpoint="E:/h3.safetensors", text_encoder="E:/encoder.safetensors",
+                   video_vae="F:/video.safetensors", audio_vae="F:/audio.safetensors",
+                   tokenizer="F:/assets/tokenizer", vram_budget="auto", sampler="euler",
+                   knots="1,0", loras=[], spark_tau=1.3)
+        options = latent_worker.generation_options(job)
+        self.assertIn("spark=on", options)
+        self.assertIn("spark-topk=0.2", options)
+        self.assertFalse([option for option in options if option.startswith("spark-tau=")])
+
     def test_progress_units_monotonically_advance_across_stages(self):
         enc = latent_worker.progress_units(0, 0, 6, 0, 50, 6)
         mid = latent_worker.progress_units(3, 2, 6, 25, 50, 6)
