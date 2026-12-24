@@ -126,6 +126,16 @@ class SamplerNodeTest(unittest.TestCase):
                 for index, name in enumerate(names):
                     self.assertEqual(positional[index], named[name], f"widget {index} ({name})")
 
+    def test_attention_defaults_to_fp4(self):
+        # A/B on a GB10 (4-step CROWN LoRA, 124 frames): fp4 attention was 1.11x faster end to end
+        # than fp8 and as sharp; the NVFP4 DiT was faster too but softened edges, so the bf16 DiT
+        # stays. fp4 needs Blackwell (sm_120/121).
+        for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
+            with self.subTest(node=node.__name__):
+                ports = {port["id"]: port for port in node.define_schema().inputs}
+                self.assertEqual(ports["attention"]["default"], "fp4")
+                self.assertEqual(ports["sparse_attention"]["default"], "fp4")
+
     def test_extra_reference_audio_slots_are_appended_and_forwarded(self):
         """Slots 2 and 3 exist, sit last, and slot 1 keeps its original name."""
         # nodes.py needs ComfyUI's folder_paths, so it has to go through the stub loader rather

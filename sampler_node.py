@@ -200,12 +200,12 @@ def sampler_schema(node_id, display_name, model_type):
     # BlockSparseAttention nodes. Tela exposes attention precision and QKV chunking rather than
     # the same knobs, so these are the closest equivalents — see tela-spark-patch/ENGINE_PATCHES.md.
     attention = [
-        io.Combo.Input("attention", options=["auto", "fp8", "int8", "fp4"], default="auto",
-                       tooltip="Attention used."),
-        io.Combo.Input("sparse_attention", options=["off", "fp8", "int8", "fp4"], default="off",
-
-                       tooltip="Precision for the sparse (Spark) attention path. Only used when "
-                               "Spark is on. Spark plans run on mma_int8, mma_fp8 or mma_fp4."),
+        io.Combo.Input("attention", options=["auto", "fp8", "int8", "fp4"], default="fp4",
+                       tooltip="Attention precision. Default fp4 (NVFP4), which needs Blackwell "
+                               "(sm_120/121); pick fp8 or int8 on older GPUs."),
+        io.Combo.Input("sparse_attention", options=["off", "fp8", "int8", "fp4"], default="fp4",
+                       tooltip="Precision for the sparse (Spark) attention path, default fp4. Only "
+                               "used when Spark is on. Spark plans run on mma_int8, mma_fp8 or mma_fp4."),
         io.Combo.Input("spark", options=["off", "on"], default="on",
                        tooltip="Tela's Spark sparse attention, the method ComfyUI's "
                                "BlockSparseAttention calls 'spark-attn'. ON by default. Falls back "

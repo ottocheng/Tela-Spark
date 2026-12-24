@@ -241,8 +241,8 @@ knobs, so these are the closest equivalents.
 
 | Input | Default | Counterpart |
 |---|---|---|
-| `attention` | `auto` | Sage attention precision. `auto` is fp8 on Blackwell, so `fp8` changes nothing there. |
-| `sparse_attention` | `off` | Precision of the sparse path; only used when Spark is on. |
+| `attention` | `fp4` | Sage attention precision. `fp4` is NVFP4 and needs Blackwell (sm_120/121); `auto` and `fp8` are the same as each other on older GPUs. |
+| `sparse_attention` | `fp4` | Precision of the sparse path; only used when Spark is on. |
 | `spark` | `on` | ComfyUI's BlockSparseAttention `spark-attn` method. |
 | `spark_tau` | `1.3` | Not used. Tela parses it and ignores it; it stays only so saved workflows keep their widget positions. |
 | `spark_warmup` | `0.2` | `start_percent` |
@@ -253,6 +253,12 @@ knobs, so these are the closest equivalents.
 `spark` and `sparse_attention` are different things: `spark` **enables** the sparse plan,
 `sparse_attention` only sets the precision it runs at. Turning the precision off does not make a
 render dense.
+
+`fp4` attention is the default on Blackwell (sm_120/121; pick `fp8` or `int8` on older GPUs). It
+was measured on a GB10 with the 4-step CROWN LoRA: 1.11× faster end to end than `fp8` and as sharp.
+The `minimax-h3-ref2va-nvfp4` DiT was faster too but softened edges, so the bf16 DiT stays the
+recommendation. Workflows saved before this change carry an explicit `fp8`; set both widgets to
+`fp4` to get it.
 
 **Spark can silently fall back to dense.** The banner prints the *configured* mode, so
 "Spark fidelity" appears even when every step ran dense. Only the plan line tells the truth — read
