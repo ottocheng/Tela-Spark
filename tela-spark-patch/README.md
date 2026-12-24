@@ -5,7 +5,7 @@ hand.
 
 | File | What it is |
 |---|---|
-| `engine-abi5-adaln-full.patch` | The patch. 22 files, +563 / −38, against **v0.5.1** (`63118a0963d7bd734fa6f07fce010bf032485e5b`). |
+| `engine-abi5-adaln-full.patch` | The patch. 22 files, +564 / −38, against **v0.5.1** (`63118a0963d7bd734fa6f07fce010bf032485e5b`). |
 | `ENGINE_PATCHES.md` | Why each change exists, with the measurements behind it. |
 | `build.sh` | Clone → patch → build → install → verify, for people who want the engine without ComfyUI. |
 | `NOTICE.md` | Upstream copyright and licence. Read it before redistributing anything built from this. |

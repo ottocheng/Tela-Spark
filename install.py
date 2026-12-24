@@ -7,8 +7,9 @@ pinned tag, applies `tela-spark-patch/engine-abi5-adaln-full.patch`, and builds 
 only way to get a runtime on this architecture that can actually do what this pack needs.
 
 The patch is not optional. Stock v0.5.1 does not register `adaln_proj.linear` as a LoRA target
-(so the fusion turbo LoRA will not load), and carries a single standalone `audio` field in ABI 4
-(so `ref_audio_0..N` is impossible). See `tela-spark-patch/ENGINE_PATCHES.md`.
+(so the fusion turbo LoRA will not load), carries a single standalone `audio` field in ABI 4
+(so `ref_audio_0..N` is impossible), and caps Spark at 131,072 rows (so a 1080p remake runs
+dense). See `tela-spark-patch/ENGINE_PATCHES.md`.
 
 It deliberately supports **only** Linux aarch64. On any other platform it does nothing and says
 so, rather than downloading an x86_64 archive that could never run.

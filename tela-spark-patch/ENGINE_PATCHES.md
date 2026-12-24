@@ -1,7 +1,7 @@
 # Tela engine patches
 
 `engine-abi5-adaln-full.patch` is applied to **sfumato-ai/tela v0.5.1**
-(`63118a0963d7bd734fa6f07fce010bf032485e5b`). It touches 22 files, +563 / −38.
+(`63118a0963d7bd734fa6f07fce010bf032485e5b`). It touches 22 files, +564 / −38.
 
 Apply it, then build:
 

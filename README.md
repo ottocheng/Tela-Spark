@@ -11,8 +11,9 @@ Two things make it more than a thin wrapper:
 - **It builds the engine for you.** Up to the date of the repo is built, Tela publishes no aarch64 release, so on DGX Spark there is no supported runtime
   to download. `install.py` clones the pinned tag, applies the engine patch, builds, and verifies
   the result.
-- **It carries an engine patch.** Stock Tela v0.5.1 cannot load the turbo *fusion* LoRA and cannot
-  take more than one reference audio. See [What the engine patch adds](#what-the-engine-patch-adds).
+- **It carries an engine patch.** Stock Tela v0.5.1 cannot load the turbo *fusion* LoRA, cannot
+  take more than one reference audio, and caps Spark at 131,072 rows, so a 1080p remake runs dense.
+  See [What the engine patch adds](#what-the-engine-patch-adds).
 
 ---
 
@@ -100,7 +101,8 @@ export TELA_EXECUTABLE=/path/to/tela/runtime/bin/tela
 
 The pack accepts ABI 2, 4 and 5 — it picks the matching ctypes layout and still verifies every
 struct size against the engine. v0.5.1 or newer is required: v0.4.8 has no `text=w4a8` path, so the
-32B text encoder cannot load and the render stops before sampling.
+32B text encoder cannot load and the render stops before sampling. A stock runtime keeps upstream's
+Spark cap of 131,072 rows, so a 1080p remake runs dense on it.
 
 **x86 is not supported.** Tela's releases ship `tela-linux-x86_64-cu128.tar.gz` and
 `-cu134.tar.gz`, but those are stock upstream builds that this pack's engine patch does not apply
@@ -343,9 +345,10 @@ absent) and trim pass through untouched, so the workflow collapses to a plain re
 - [TooT-Tela-Spark-FL2VA](example_workflow/TooT-Tela-Spark-FL2VA.json) — first/last-frame: a start
   frame and an end frame, the same spoken line, the 4-step turbo LoRA.
 
-Both are 90 frames (3.75 s) at 2 MP. Red nodes are where you supply your own content or settings;
-the green node is the Tela sampler. `Motion Context` is **off** by default, so they render as plain
-clips until you turn it on and point `latent_path` at a previous run.
+Both are 90 frames (3.75 s) at 2 MP and run fp4 attention; on a GPU without Blackwell, set
+`attention` and `sparse_attention` to `fp8` or `int8`. Red nodes are where you supply your own
+content or settings; the green node is the Tela sampler. `Motion Context` is **off** by default, so
+they render as plain clips until you turn it on and point `latent_path` at a previous run.
 
 The inputs ship with the pack, so the examples run on a fresh clone with nothing of your own:
 
@@ -383,7 +386,7 @@ milliseconds. Change the seed when you want a real run.
 
 ## What the engine patch adds
 
-`tela-spark-patch/engine-abi5-adaln-full.patch` — 22 files, +563 / −38 against v0.5.1.
+`tela-spark-patch/engine-abi5-adaln-full.patch` — 22 files, +564 / −38 against v0.5.1.
 [`tela-spark-patch/ENGINE_PATCHES.md`](tela-spark-patch/ENGINE_PATCHES.md) has the root cause, the
 arithmetic and the dead ends for each.
 
@@ -434,6 +437,9 @@ cd ComfyUI/custom_nodes/Tela-Spark
 | Node does nothing after a re-queue | ComfyUI cached the previous latent for identical inputs. Change the seed. |
 | `text_evictions=1` in the log | Expected. The text encoder is released after encoding to save memory. |
 | Motion-context node fails with an ffmpeg message | `ffmpeg`/`ffprobe` are not on the ComfyUI process's `PATH`. |
+| `Runtime already prepared` after pulling a new engine patch | The installer leaves an existing runtime alone. Delete `.runtime/tela-v0.5.1-linux-aarch64` and run it again. |
+| Render fails on `attn=fp4` or `mma_fp4` | fp4 attention needs Blackwell (sm_120/121). Set `attention` and `sparse_attention` to `fp8` or `int8`. |
+| `spark_tau` is still on the node | It is not used. It stays so saved workflows keep their widget positions. |
 
 ---
 

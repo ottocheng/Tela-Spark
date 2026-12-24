@@ -1092,7 +1092,7 @@ index e683138..87e3f2f 100644
  
  Geometry geometry(const h3_inputs& inputs, const PackSettings& settings, const KeyframeInputs* keyframes = nullptr);
 diff --git a/native/src/plan/make.cpp b/native/src/plan/make.cpp
-index c41ca0b..72eaf2b 100644
+index c41ca0b..3a0bcc3 100644
 --- a/native/src/plan/make.cpp
 +++ b/native/src/plan/make.cpp
 @@ -9,6 +9,7 @@
@@ -1103,7 +1103,7 @@ index c41ca0b..72eaf2b 100644
  #include "plan/cache.h"
  
  #include <algorithm>
-@@ -50,17 +51,33 @@ using parse::fail;
+@@ -50,17 +51,34 @@ using parse::fail;
  using parse::number;
  
  constexpr int k_spark_min_sparse_rows = 17 * attn::tile;
@@ -1116,8 +1116,9 @@ index c41ca0b..72eaf2b 100644
 +// Measured on GB10 at the kernel level, on synthetic activations: 252960 rows (209-frame remake, 28
 +// heads) and 436560 (362-frame remake, 14 heads) run the chunked Spark path with a valid permutation
 +// and no compute-sanitizer findings, and 146880 (243 frames, 56 heads) is bit-identical to the engine
-+// before this change. No production render at those sizes has been run yet. Workspace cost of
-+// `keys` (heads * tiles * tiles * 2 bytes) at 56 heads: 1.9 GB at 262144 rows, 7.5 GB at 524288.
++// before this change. End to end, a 209-frame 1920x1088 remake (252960 rows) rendered with no
++// fallback line. Workspace cost of `keys` (heads * tiles * tiles * 2 bytes) at 56 heads: 1.9 GB at
++// 262144 rows, 7.5 GB at 524288.
 +constexpr int k_spark_max_sparse_rows = 16 * 32768;
  constexpr double k_ref_cache_auto_ratio = 0.35;
  
