@@ -214,9 +214,11 @@ memory, and the fallback log line still says why: `reason=shared_memory` or `rea
 Verified on GB10 at the kernel level, on synthetic activations: 146,880 rows at 56 heads (243 frames)
 is bit-identical to the engine before this change; 252,960 rows at 28 heads (209-frame remake) and
 436,560 rows at 14 heads (362-frame remake) run the whole chunked Spark path with a valid permutation,
-and the full path at 436,560 rows is clean under `compute-sanitizer memcheck`. No production render
-at those sizes has been run yet. Attention scratch at 56 heads grows from 5.9 GB at 146,880 rows to
-10.8 GB at 252,960 and 20.8 GB at 436,560.
+and the full path at 436,560 rows is clean under `compute-sanitizer memcheck`. End to end, a
+209-frame 1920×1088 remake (252,960 rows, bf16 DiT, fp8 attention, one dense warm-up step) renders
+with no fallback line, at 1711 s of DiT against about 3040 s for the dense runs of the same shape.
+Attention scratch at 56 heads grows from 5.9 GB at 146,880 rows to 10.8 GB at 252,960 and 20.8 GB at
+436,560.
 
 **10. `pipeline.cpp` — adaln width from the checkpoint header**
 
