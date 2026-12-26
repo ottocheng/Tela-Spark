@@ -84,6 +84,9 @@ def _drop_save_latent(workflow):
         for output in node.get("outputs", []):
             if output.get("links"):
                 output["links"] = [i for i in output["links"] if i not in cut]
+        for entry in node.get("inputs", []):
+            if entry.get("link") in cut:
+                entry["link"] = None
     return ["MC: Save clip latent removed: the canvas comes from the previous clip's video"]
 
 

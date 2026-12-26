@@ -42,7 +42,7 @@ Two things make it more than a thin wrapper:
 |---|---|
 | **Machine** | Linux **aarch64** with an NVIDIA GPU. On any other platform the installer does nothing and says so — use a runtime you already have. |
 | **Build tools** | `git`, **CMake 3.28 or newer** (upstream's `native/CMakeLists.txt` requires it), the CUDA toolkit (`nvcc`), and Ninja or make. |
-| **Runtime tools** | `ffmpeg` and `ffprobe` on the ComfyUI process's `PATH` — MC: Build mask writes its mask as an mp4. |
+| **Runtime tools** | `ffmpeg` and `ffprobe` on the ComfyUI process's `PATH` — MC: Build Canvas reads the previous clip with them, and MC: Build mask writes its mask as an mp4. |
 | **ComfyUI** | Recent enough to ship `comfy_extras/nodes_minimax_h3.py` and `comfy_extras/nodes_resolution.py`. The bundled examples use `Empty MiniMax H3 AV Latent`, and only the FL2VA one uses ComfyUI's `Resolution Selector`; nothing else outside this pack. |
 | **Python** | 3.10 or newer. The pack adds no packages — `requirements.txt` lists no packages on purpose. Run the installer with the interpreter that runs ComfyUI. |
 | **Disk** | About 2.1 GB for the source tree and its build directory (2.0 GB of that is `tela/build`), plus ~100 MB for the installed runtime. |
@@ -133,12 +133,12 @@ name exactly these files:
 
 | Slot | Folder | File | Size | Source |
 |---|---|---|---:|---|
-| Model (Ref2VA) | `diffusion_models` | `minimax_h3_ref2va_pruned_int8_convrot.safetensors` | 20.97 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors) |
+| Model (Ref2VA) | `diffusion_models` | `Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_bf16.safetensors` | 40.31 GB | [OliviaRossi/Minimax-H3-SingularityV3-x-10ErosMax-Ref2VA](https://huggingface.co/OliviaRossi/Minimax-H3-SingularityV3-x-10ErosMax-Ref2VA/resolve/main/Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_bf16.safetensors) |
 | Model (FL2VA) | `diffusion_models` | `minimax_h3_fl2va_pruned_int8_convrot.safetensors` | 20.97 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors) |
 | Text encoder (Ref2VA example) | `text_encoders` | `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` | 15.69 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors) |
 | Text encoder (FL2VA example) | `text_encoders` | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | 27.14 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) |
-| Video VAE | `vae` | `minimax_h3_video_vae_int8_convrot.safetensors` | ~2.7 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) |
-| Video VAE (FP16 — reference encoding, MC: Build Canvas, ComfyUI decode/input-latent refine) | `vae` | `minimax_h3_video_vae_fp16.safetensors` | — | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors) |
+| Video VAE | `vae` | `minimax_h3_video_vae_fp16.safetensors` | 5.21 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors) |
+| Video VAE (int8 build — the decoder) | `vae` | `minimax_h3_video_vae_int8_convrot.safetensors` | ~2.7 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) |
 | Audio VAE | `vae` | `minimax_h3_audio_vae_fp32.safetensors` | 0.58 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors) |
 | LoRA (Ref2VA example) | `loras` | `minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors` | 5.22 GB | [lightx2v/Minimax-H3-Turbo-Fusion](https://huggingface.co/lightx2v/Minimax-H3-Turbo-Fusion/resolve/main/pruned/minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors) |
 | LoRA (FL2VA example) | `loras` | `minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors` | 1.96 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors) |
@@ -150,13 +150,13 @@ raises if ComfyUI cannot load the selected VAE directly, which is the case for t
 
 **Precision follows the file you pick.** Tela recognises only NVFP4 and INT4 checkpoints by content
 and otherwise runs its int8 default, and its reference encoder is int8 whatever the VAE file. The
-sampler therefore sends `quant=dit=bf16` for a bf16 checkpoint and `quant=vae-video-enc=fp16` for a
-VAE that is not an int8 build (about twice the resident weights and 1.5× the DiT time for bf16).
-Decoding is int8 only, so a non-int8 VAE decodes with
-`minimax_h3_video_vae_int8_convrot.safetensors`, which then has to be present. The int8 reference
-encoder is not reproducible run to run — every reference latent differs by about 2 %, which the
-sampler amplifies into a different clip — while fp16 encoding, the text encoder, the sampler and
-the int8 decoder are bit-for-bit reproducible.
+sampler therefore sends `quant=dit=bf16` for a bf16 checkpoint — the Ref2VA default above: about
+twice the resident weights and 1.5× the DiT time of an int8 build — and `quant=vae-video-enc=fp16`
+for a VAE that is not an int8 build. Decoding is int8 only, so a non-int8 VAE decodes with the int8
+build above, which is why both are listed. The int8 reference encoder is not reproducible run to
+run — every reference latent differs by about 2 %, which the sampler amplifies into a different
+clip — while fp16 encoding, the text encoder, the sampler and the int8 decoder are bit-for-bit
+reproducible.
 
 lightx2v publishes **no FL2VA fusion LoRA** — their Turbo-Fusion repository is Ref2V-only. For FL2V
 the few-step weights are the turbo LoRAs, and the 4-step v1.0 above is the one ComfyUI's own docs
@@ -254,8 +254,8 @@ The sockets are ordered `ref_image_`, then `ref_audio_`, then `ref_video_`, then
 same either way, only the canvas order differs. `scripts/resync_workflows.py` rebuilds every
 Tela-Spark node's input list from the schema and carries links across by name, so reordering
 never mis-wires a saved workflow. It also drops widgets a node no longer has (`spark_tau` from
-the samplers, `video_path`/`fill`/`gain` from the canvas node) from the saved values. Run it with
-ComfyUI's Python and reload the workflow:
+the samplers, `latent_path` from the canvas node) from the saved values, and gives a widget the node
+gained its default and a properly typed input. Run it with ComfyUI's Python and reload the workflow:
 
 ```bash
 python scripts/resync_workflows.py path/to/workflow.json
@@ -338,8 +338,8 @@ pass.
 run N    Sampler ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo ─▶ writes <prefix>_00001_.mp4
 run N+1  type that path into MC Build Canvas . video_path
          MC Build Canvas ─▶ canvas_latent_path ─┬─▶ Sampler . canvas_latent
-                                                    ├─▶ MC Build mask . canvas_latent_path
-                                                    └─▶ MC Trim pinned head . canvas_latent_path
+                                                ├─▶ MC Build mask . canvas_latent_path
+                                                └─▶ MC Trim pinned head . canvas_latent_path
          MC Build mask ─▶ mask_path ─▶ Sampler . mask
          Sampler . images, audio ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo
 ```

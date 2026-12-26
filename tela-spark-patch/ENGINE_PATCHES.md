@@ -172,10 +172,11 @@ unchanged.
 
 **8. `options.h` + `options.cpp` + `pack.h` + `pack.cpp` + `stages.h` + `pipeline.cpp` — `--canvas-latent`, `--canvas-strength`**
 
-Motion-context chaining normally pins the previous clip's *pixels*, which costs a VAE round trip per
-link — measured as a uniform ~8 luma loss per join, so a chain darkens monotonically. With
-`--canvas-latent` the engine pins the previous render's own latent instead and skips `encode_canvas()`
-entirely.
+Fed the previous clip's *pixels*, the engine encodes the canvas itself: a VAE round trip per link,
+measured as a uniform ~8 luma loss per join, so a chain darkens monotonically. With
+`--canvas-latent` it pins a latent instead and skips `encode_canvas()` entirely. The pack's
+MC: Build Canvas produces that latent by re-encoding the previous clip's delivered video onto the
+pass-1 grid with ComfyUI's fp16 VAE, so what gets pinned is what the viewer saw.
 
 - Geometry must be explicit (`width`, `height`, `frames`), because the canvas video is what normally
   supplies it; `--canvas-latent` and `--canvas` are mutually exclusive. A mask still applies.

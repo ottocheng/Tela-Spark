@@ -53,6 +53,9 @@ MODEL_FOLDERS = {
     "audio_vae": "vae",
     "lora": "loras",
 }
+# Tela decodes in int8 only; the sampler names this build as the decoder whenever the chosen VAE is
+# not an int8 build, so a machine needs it as much as the files the examples name.
+INT8_VIDEO_VAE = "minimax_h3_video_vae_int8_convrot.safetensors"
 
 # The engine patch this pack depends on. Upstream v0.5.1 cannot load the fusion turbo LoRA
 # (it does not register adaln_proj.linear as a LoRA target), cannot take more than one standalone
@@ -315,6 +318,8 @@ def _example_requirements(root):
                 value = named.get(key)
                 if isinstance(value, str) and value and value != "none":
                     required.add((folder, value))
+                    if key == "video_vae" and "int8" not in value.lower():
+                        required.add((folder, INT8_VIDEO_VAE))
     return sorted(required)
 
 
@@ -330,8 +335,8 @@ def _warn_environment(root):
 
     missing_media = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
     if missing_media:
-        print(f"[Tela-Spark]   {', '.join(missing_media)} not on PATH — the MC: Build mask node "
-              f"needs them. Install ffmpeg.", flush=True)
+        print(f"[Tela-Spark]   {', '.join(missing_media)} not on PATH — the MC: Build Canvas and "
+              f"MC: Build mask nodes need them. Install ffmpeg.", flush=True)
     else:
         print("[Tela-Spark]   ffmpeg/ffprobe: found", flush=True)
 

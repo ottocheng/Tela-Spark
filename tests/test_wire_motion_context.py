@@ -146,19 +146,25 @@ class WireMotionContextTest(unittest.TestCase):
         workflow = mc_workflow()
         workflow["nodes"].append({"id": 20, "type": "TelaSparkRef2VASampler", "pos": [0, 0], "inputs": [],
                                   "outputs": [{"name": "video_latent", "type": "LATENT", "slot_index": 0, "links": [8, 9]}]})
-        workflow["nodes"].append({"id": 17, "type": "TelaSparkMotionContextSaveLatent", "pos": [0, 0],
-                                  "inputs": [{"name": "latent", "type": "LATENT", "link": 9}], "outputs": [],
-                                  "widgets_values": ["mc/latent"]})
         workflow["nodes"].append({"id": 99, "type": "CreateVideo", "pos": [0, 0],
                                   "inputs": [{"name": "video", "type": "VIDEO", "link": 8}], "outputs": []})
-        workflow["links"] += [[8, 20, 0, 99, 0, "LATENT"], [9, 20, 0, 17, 0, "LATENT"]]
-        workflow["last_link_id"] = 9
+        # A workflow that also wired the Save node's output on keeps a dangling link id unless that
+        # link goes too, and resync then refuses the target node for ever.
+        workflow["nodes"].append({"id": 18, "type": "String", "pos": [0, 0],
+                                  "inputs": [{"name": "string", "type": "STRING", "link": 10}], "outputs": []})
+        workflow["nodes"].append({"id": 17, "type": "TelaSparkMotionContextSaveLatent", "pos": [0, 0],
+                                  "inputs": [{"name": "latent", "type": "LATENT", "link": 9}],
+                                  "outputs": [{"name": "latent_path", "type": "STRING", "links": [10]}],
+                                  "widgets_values": ["mc/latent"]})
+        workflow["links"] += [[8, 20, 0, 99, 0, "LATENT"], [9, 20, 0, 17, 0, "LATENT"], [10, 17, 0, 18, 0, "STRING"]]
+        workflow["last_link_id"] = 10
         wired = wire_motion_context.wire(workflow)
         self.assertTrue(any("Save clip latent" in line for line in wired))
         self.assertNotIn(17, [node["id"] for node in workflow["nodes"]])
-        self.assertEqual([link[0] for link in workflow["links"] if link[0] in (8, 9)], [8])
+        self.assertEqual([link[0] for link in workflow["links"] if link[0] in (8, 9, 10)], [8])
         sampler = next(node for node in workflow["nodes"] if node["id"] == 20)
         self.assertEqual(sampler["outputs"][0]["links"], [8])
+        self.assertEqual(next(node for node in workflow["nodes"] if node["id"] == 18)["inputs"][0]["link"], None)
 
     def test_a_workflow_without_the_canvas_node_loses_the_save_latent_node_too(self):
         # The plain templates ended in MC: Save clip latent so that a chain could start from them.

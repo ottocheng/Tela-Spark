@@ -10,13 +10,14 @@ import numpy as np
 import torch
 from comfy import model_management
 
+from . import latent_worker
 from .backend import (
     H3_FPS, ensure_temp_root, find_executable, find_h3_library, make_comfy_progress_callback,
     prepare_vram_for_subprocess, reference_frame_indices, run_output_process, runtime_root, tela_subprocess_env,
     validate_guide_frames,
 )
 from .nodes import (
-    AUDIO_VAE, ENCODER, VIDEO_VAE, reference_audio_samples, resolve_weight, save_reference,
+    AUDIO_VAE, ENCODER, INT8_VIDEO_VAE, VIDEO_VAE, reference_audio_samples, resolve_weight, save_reference,
 )
 
 
@@ -113,8 +114,8 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
         config = work / "render.json"
         # Tela decodes in int8 only; a VAE that is not an int8 build can still encode the references.
         vae = str(resolve_weight("vae", video_vae, VIDEO_VAE))
-        decode_vae = {} if "int8" in Path(vae).name.lower() else {
-            "video_vae_decode": str(resolve_weight("vae", VIDEO_VAE, VIDEO_VAE)),
+        decode_vae = {} if latent_worker.int8_build(vae) else {
+            "video_vae_decode": str(resolve_weight("vae", INT8_VIDEO_VAE, INT8_VIDEO_VAE)),
         }
         config.write_text(json.dumps({
             "library": str(library),

@@ -19,6 +19,7 @@ it found nothing to carry — no previous clip, a blank path, a missing file, ca
 cut) — nothing is pinned and nothing trimmed, and the render starts from the empty latent.
 """
 
+import json
 import logging
 from pathlib import Path
 
@@ -28,9 +29,9 @@ import subprocess
 import tempfile
 import torch
 from comfy_api.latest import io
-from safetensors.torch import save_file
 
 from .backend import H3_FPS
+from .sampler_node import CONDITION_VIDEO_VAE, load_vae
 
 logger = logging.getLogger(__name__)
 
@@ -83,18 +84,32 @@ def _pass_1_size(height: int, width: int) -> tuple[int, int]:
     return 768, 768
 
 
+def _round_up_to_h3(frames: int) -> int:
+    """The shortest clip length H3 encodes that is at least `frames`: 5, 22, 39 ..."""
+    return max(5, 5 + 17 * -(-(frames - 5) // 17))
+
+
 def _read_tail_frames(path: Path, count: int) -> torch.Tensor:
     """The last `count` delivered frames of a clip as NHWC floats in 0..1, at the clip's own size."""
-
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-         "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=width,height,nb_frames,avg_frame_rate", "-of", "json", str(path)], capture_output=True, text=True)
     if probe.returncode:
         raise RuntimeError(f"motion context: ffprobe failed: {probe.stderr[:300]}")
-    width, height = (int(value) for value in probe.stdout.split(",")[:2])
+    stream = json.loads(probe.stdout)["streams"][0]
+    width, height = int(stream["width"]), int(stream["height"])
     frame_bytes = width * height * 3
-    # Near the end first, which is one keyframe earlier at most; the whole file if that came up short.
-    for seek in (["-sseof", f"-{(count + 3 * H3_FPS) / H3_FPS:.3f}"], []):
+    seeks = []
+    try:
+        num, den = (float(value) for value in stream["avg_frame_rate"].split("/")[:2])
+        first = max(0, int(stream["nb_frames"]) - count - 4)
+        seeks.append(["-ss", f"{first * den / num:.6f}"])
+    except (KeyError, ValueError, ZeroDivisionError):
+        pass  # no frame count or rate in the container: start near the end by time instead
+    # ffmpeg seeks to the keyframe before a time itself, so only the tail reaches memory however long
+    # the clip's group of pictures is. A few frames early on purpose; the tail is kept below.
+    seeks += [["-sseof", f"-{(count + 3 * H3_FPS) / H3_FPS:.3f}"], []]
+    for seek in seeks:
         result = subprocess.run(
             ["ffmpeg", "-v", "error", *seek, "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
             capture_output=True)
@@ -109,15 +124,9 @@ def _read_tail_frames(path: Path, count: int) -> torch.Tensor:
     return tail.reshape(count, height, width, 3).to(torch.float32).div_(255.0)
 
 
-_VAE_CACHE: dict = {}
-VIDEO_VAE_FP16 = "minimax_h3_video_vae_fp16.safetensors"
-
-
 def _load_vae():
     """ComfyUI's copy of the fp16 VAE: the one build it can load, and the one that encodes reproducibly."""
-    from .sampler_node import load_vae
-
-    return load_vae(VIDEO_VAE_FP16, VIDEO_VAE_FP16, cache=_VAE_CACHE)
+    return load_vae(CONDITION_VIDEO_VAE, CONDITION_VIDEO_VAE)
 
 
 def _reencoded_tail(path: Path, count: int) -> torch.Tensor:
@@ -199,7 +208,7 @@ def _write_canvas(tail: torch.Tensor, frames: int, tail_frames: int, geiru_drop:
     for slot, row in enumerate(pinned):
         canvas_latent[:, row] = carried[:, slot]
 
-    from safetensors.torch import save_file
+    from safetensors.torch import save_file  # here, not at module scope: the tests patch this one
 
     root = Path(folder_paths.get_temp_directory()) / "tela-spark-mc"
     root.mkdir(parents=True, exist_ok=True)
@@ -226,7 +235,8 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
                              display_name="tail_frames",
                              tooltip="How many frames to carry over from the end of the previous clip. "
                                      "The mask must pin the same number. 0 carries nothing: this shot "
-                                     "starts on a cut and renders on its own timeline."),
+                                     "starts on a cut and renders on its own timeline. Any number works "
+                                     "(22 is one latent step and the usual value)."),
                 io.Boolean.Input("enabled", default=True, display_name="enabled",
                                  tooltip="Off makes this node output an empty path, which the sampler "
                                          "treats as no canvas at all — the workflow then renders a "
@@ -265,8 +275,10 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
         if source is None:
             return io.NodeOutput("")
         # The 17 extra frames end the re-encoded window the way the clip itself ends, so the canvas
-        # builder's Geiru drop takes the same rows it always did.
-        tail = _reencoded_tail(source, keep + (17 if geiru_drop else 0))
+        # builder's Geiru drop takes the same rows it always did. Any carried count works: the window
+        # is encoded as a whole number of latent steps, and the builder pins the rows that start
+        # below the count.
+        tail = _reencoded_tail(source, _round_up_to_h3(keep + (17 if geiru_drop else 0)))
         return io.NodeOutput(_write_canvas(tail, full, keep, geiru_drop))
 
 

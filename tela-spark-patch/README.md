@@ -39,15 +39,16 @@ python install.py            # from the pack folder; see the pack README
 4. **Correct dtype conversion for the adaln weight** — on v0.5.1 a LoRA-less FL2VA render came
    out as pure noise, silently, because the checkpoint stores the tensor as F16, the loader wants
    bf16, and both are two bytes per element so nothing errors.
-5. **`--canvas-latent` and `--canvas-strength`** — pin the previous render's *latent* and skip the
-   VAE round trip, which is what stops a motion-context chain darkening ~8 luma per link.
+5. **`--canvas-latent` and `--canvas-strength`** — pin a canvas latent and skip the engine's own
+   canvas encode; the pack's MC: Build Canvas supplies the previous clip's frames re-encoded onto
+   the pass-1 grid.
 6. **Spark's row ceiling raised to 524,288 rows** — a 209-frame 1080p remake (252,960 rows) now runs
    Spark, at 1711 s of DiT against about 3040 s dense on a GB10; before, anything above about
    198,600 rows silently ran dense.
 7. **adaln width read from the checkpoint header** — a LoRA trained against either adaln layout
    resolves.
 8. **Two-pass upscaling in one engine session** — engine options `upscaling-size`, `upscaling-knots`,
-   `upscaling-lora`, `upscaling-cfg` and `pass1-latent-out`, the samplers' `upscaling*` inputs, and
+   `upscaling-lora` and `upscaling-cfg`, the samplers' `upscaling*` inputs, and
    `[Pass 1]`/`[Pass 2]` log labels. Pass 2 upscales pass 1's latent and samples it in the same session,
    decoding once.
 

@@ -532,7 +532,8 @@ class EnvironmentReportTest(unittest.TestCase):
     a working install into a failure."""
 
     MODELS = (("diffusion_models", "ckpt.safetensors"), ("text_encoders", "te.safetensors"),
-              ("vae", "vvae.safetensors"), ("vae", "avae.safetensors"), ("loras", "turbo.safetensors"))
+              ("vae", "vvae.safetensors"), ("vae", "avae.safetensors"), ("loras", "turbo.safetensors"),
+              ("vae", "minimax_h3_video_vae_int8_convrot.safetensors"))  # the decoder: vvae is not an int8 build
 
     def make_tree(self, folder, *, with_core=True, with_models=False, with_inputs=False):
         comfyui = pathlib.Path(folder) / "comfyui"
@@ -586,7 +587,7 @@ class EnvironmentReportTest(unittest.TestCase):
                 install._warn_environment(pack)
             text = out.getvalue()
             self.assertIn("ffmpeg/ffprobe: found", text)
-            self.assertIn("all 5 found", text)
+            self.assertIn("all 6 found", text)
             self.assertNotIn("not in", text)
 
     def test_the_report_is_read_only(self):
@@ -648,6 +649,29 @@ class StatusTest(unittest.TestCase):
             build.assert_not_called()
             self.assertIn("engine patch", out.getvalue())
             self.assertIn("install.py", out.getvalue())
+
+
+class ExampleRequirementsTest(unittest.TestCase):
+    def _root_with_vae(self, vae):
+        root = pathlib.Path(tempfile.mkdtemp())
+        (root / "example_workflow").mkdir()
+        (root / "example_workflow" / "w.json").write_text(json.dumps({"nodes": [
+            {"type": "TelaSparkRef2VASampler",
+             "widgets_values_named": {"checkpoint": "m.safetensors", "video_vae": vae}}]}), encoding="utf-8")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        return root
+
+    def test_a_vae_that_is_not_an_int8_build_brings_the_int8_decoder_build_along(self):
+        # Tela decodes in int8 only, and the sampler names that build as the decoder whenever the
+        # chosen VAE is not int8: a fresh machine is missing it exactly as much as the files the
+        # examples name.
+        required = install._example_requirements(self._root_with_vae("minimax_h3_video_vae_fp16.safetensors"))
+        self.assertEqual(required, [("diffusion_models", "m.safetensors"), ("vae", "minimax_h3_video_vae_fp16.safetensors"),
+                                    ("vae", "minimax_h3_video_vae_int8_convrot.safetensors")])
+
+    def test_an_int8_vae_decodes_itself(self):
+        required = install._example_requirements(self._root_with_vae("minimax_h3_video_vae_int8_convrot.safetensors"))
+        self.assertEqual([name for folder, name in required if folder == "vae"], ["minimax_h3_video_vae_int8_convrot.safetensors"])
 
 
 if __name__ == "__main__":

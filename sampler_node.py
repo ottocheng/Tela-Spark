@@ -26,7 +26,7 @@ from .refine_request import (
 CONDITION_VIDEO_VAE = "minimax_h3_video_vae_fp16.safetensors"
 
 # The defaults the samplers open on.
-DEFAULT_CHECKPOINT = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+DEFAULT_CHECKPOINT = "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_bf16.safetensors"
 DEFAULT_TEXT_ENCODER = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
 SELECT_ENCODER = "(select a text encoder file)"
 SELECT_VAE = "(select a VAE file)"

@@ -1308,7 +1308,7 @@ index a523336..f90ec11 100644
 +
  }
 diff --git a/native/src/models/h3/pipeline.cpp b/native/src/models/h3/pipeline.cpp
-index 205a42e..0e21d2b 100644
+index 205a42e..bfdd60b 100644
 --- a/native/src/models/h3/pipeline.cpp
 +++ b/native/src/models/h3/pipeline.cpp
 @@ -7,6 +7,7 @@
@@ -1559,8 +1559,8 @@ index 205a42e..0e21d2b 100644
        return;
      }
 +    if (!options_.canvas_latent.empty()) {
-+      // Latent reuse: the canvas is the previous render's own latent, so there is no video to
-+      // decode and no VAE encode to run. Geometry must be explicit because the canvas video is
++      // A latent canvas: there is no video to decode and no VAE encode to run. Geometry must be
++      // explicit because the canvas video is
 +      // what normally supplies it.
 +      const int full_frames = s.eff.frames;
 +      const int full_w = s.eff.width, full_h = s.eff.height;
@@ -1611,8 +1611,8 @@ index 205a42e..0e21d2b 100644
      const std::span<const float> mask = s.crop_plan.active ? std::span<const float>(s.canvas_render_mask)
                                                             : std::span<const float>(s.canvas_orig_mask);
 +    if (s.has_canvas_latent) {
-+      // No encode: the latent is the previous render's own output. This is the whole point of
-+      // --canvas-latent — the round trip through pixels is what darkens a chain.
++      // No encode: the canvas arrives as a latent on the pass-1 grid. That is the point of
++      // --canvas-latent — the engine's own round trip through pixels is what darkened a chain.
 +      //
 +      // The canvas path calls ensure_vram() before encoding, which releases the arena and parks
 +      // weights when the budget is tight. Skipping it here left the decoder without the headroom
@@ -2063,7 +2063,7 @@ index a094633..168c48b 100644
  #include <fstream>
  #include <map>
 diff --git a/native/tests/cpu/engine_inpaint.cpp b/native/tests/cpu/engine_inpaint.cpp
-index 69c608c..be8eb47 100644
+index 69c608c..9734444 100644
 --- a/native/tests/cpu/engine_inpaint.cpp
 +++ b/native/tests/cpu/engine_inpaint.cpp
 @@ -1,4 +1,5 @@
@@ -2112,7 +2112,7 @@ index 69c608c..be8eb47 100644
      test_facefix_crop_and_compositing();
      test_pack_and_modulation_invariants();
 +    test_canvas_grid();
-+    std::printf("pass-1 latent file and canvas grid check ok\n");
++    std::printf("canvas grid check ok\n");
 +    {
 +      // bislerp on a [24, t, h, w] latent: the same size is the identity, a 2x upscale keeps the corner
 +      // pixels (the source coordinate clamps at both ends of the axis) and a constant latent stays

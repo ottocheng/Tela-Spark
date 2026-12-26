@@ -231,8 +231,12 @@
    "inputs": [
     {
      "name": "preset",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "preset",
+     "widget": {
+      "name": "preset"
+     }
     }
    ],
    "outputs": [
@@ -549,93 +553,165 @@
     },
     {
      "name": "checkpoint",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "checkpoint",
+     "widget": {
+      "name": "checkpoint"
+     }
     },
     {
      "name": "text_encoder",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "text_encoder",
+     "widget": {
+      "name": "text_encoder"
+     }
     },
     {
      "name": "video_vae",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "video_vae",
+     "widget": {
+      "name": "video_vae"
+     }
     },
     {
      "name": "audio_vae",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "audio_vae",
+     "widget": {
+      "name": "audio_vae"
+     }
     },
     {
      "name": "start_from",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "start_from",
+     "widget": {
+      "name": "start_from"
+     }
     },
     {
      "name": "sampler",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "sampler",
+     "widget": {
+      "name": "sampler"
+     }
     },
     {
      "name": "steps",
-     "type": "",
-     "link": null
+     "type": "INT",
+     "link": null,
+     "localized_name": "steps",
+     "widget": {
+      "name": "steps"
+     }
     },
     {
      "name": "denoise",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "denoise",
+     "widget": {
+      "name": "denoise"
+     }
     },
     {
      "name": "seed",
-     "type": "",
-     "link": null
+     "type": "INT",
+     "link": null,
+     "localized_name": "seed",
+     "widget": {
+      "name": "seed"
+     }
     },
     {
      "name": "vram_budget",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "vram_budget",
+     "widget": {
+      "name": "vram_budget"
+     }
     },
     {
      "name": "video_shift",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "video_shift",
+     "widget": {
+      "name": "video_shift"
+     }
     },
     {
      "name": "attention",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "attention",
+     "widget": {
+      "name": "attention"
+     }
     },
     {
      "name": "sparse_attention",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "sparse_attention",
+     "widget": {
+      "name": "sparse_attention"
+     }
     },
     {
      "name": "spark",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "spark",
+     "widget": {
+      "name": "spark"
+     }
     },
     {
      "name": "spark_warmup",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "spark_warmup",
+     "widget": {
+      "name": "spark_warmup"
+     }
     },
     {
      "name": "spark_min_rows",
-     "type": "",
-     "link": null
+     "type": "INT",
+     "link": null,
+     "localized_name": "spark_min_rows",
+     "widget": {
+      "name": "spark_min_rows"
+     }
     },
     {
      "name": "spark_topk",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "spark_topk",
+     "widget": {
+      "name": "spark_topk"
+     }
     },
     {
      "name": "qkv_chunk",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "qkv_chunk",
+     "widget": {
+      "name": "qkv_chunk"
+     }
     },
     {
      "name": "prompt",
@@ -771,23 +847,39 @@
     },
     {
      "name": "upscaling_steps",
-     "type": "",
-     "link": null
+     "type": "INT",
+     "link": null,
+     "localized_name": "upscaling_steps",
+     "widget": {
+      "name": "upscaling_steps"
+     }
     },
     {
      "name": "upscaling_denoise",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "upscaling_denoise",
+     "widget": {
+      "name": "upscaling_denoise"
+     }
     },
     {
      "name": "upscaling_cfg",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "upscaling_cfg",
+     "widget": {
+      "name": "upscaling_cfg"
+     }
     },
     {
      "name": "upscaling_shift",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "upscaling_shift",
+     "widget": {
+      "name": "upscaling_shift"
+     }
     },
     {
      "name": "upscaling_lora_stack",
@@ -797,57 +889,101 @@
     {
      "name": "refmod",
      "type": "STRING",
-     "link": null
+     "link": null,
+     "localized_name": "refmod",
+     "widget": {
+      "name": "refmod"
+     }
     },
     {
      "name": "gpu_limit",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "gpu_limit",
+     "widget": {
+      "name": "gpu_limit"
+     }
     },
     {
      "name": "preload_codecs",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "preload_codecs",
+     "widget": {
+      "name": "preload_codecs"
+     }
     },
     {
      "name": "cfg",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "cfg",
+     "widget": {
+      "name": "cfg"
+     }
     },
     {
      "name": "prompt_neg",
-     "type": "",
-     "link": null
+     "type": "STRING",
+     "link": null,
+     "localized_name": "prompt_neg",
+     "widget": {
+      "name": "prompt_neg"
+     }
     },
     {
      "name": "facefix",
-     "type": "",
-     "link": null
+     "type": "BOOLEAN",
+     "link": null,
+     "localized_name": "facefix",
+     "widget": {
+      "name": "facefix"
+     }
     },
     {
      "name": "diff_diffusion",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "diff_diffusion",
+     "widget": {
+      "name": "diff_diffusion"
+     }
     },
     {
      "name": "remake",
-     "type": "",
-     "link": null
+     "type": "BOOLEAN",
+     "link": null,
+     "localized_name": "remake",
+     "widget": {
+      "name": "remake"
+     }
     },
     {
      "name": "keyframe_until",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "keyframe_until",
+     "widget": {
+      "name": "keyframe_until"
+     }
     },
     {
      "name": "cuda_graph",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "cuda_graph",
+     "widget": {
+      "name": "cuda_graph"
+     }
     },
     {
      "name": "pins",
-     "type": "",
-     "link": null
+     "type": "STRING",
+     "link": null,
+     "localized_name": "pins",
+     "widget": {
+      "name": "pins"
+     }
     },
     {
      "name": "canvas",
@@ -861,8 +997,12 @@
     },
     {
      "name": "canvas_strength",
-     "type": "",
-     "link": null
+     "type": "FLOAT",
+     "link": null,
+     "localized_name": "canvas_strength",
+     "widget": {
+      "name": "canvas_strength"
+     }
     },
     {
      "name": "mask",
@@ -871,38 +1011,66 @@
     },
     {
      "name": "ref_mask",
-     "type": "",
-     "link": null
+     "type": "STRING",
+     "link": null,
+     "localized_name": "ref_mask",
+     "widget": {
+      "name": "ref_mask"
+     }
     },
     {
      "name": "dwd_adapter",
-     "type": "",
-     "link": null
+     "type": "STRING",
+     "link": null,
+     "localized_name": "dwd_adapter",
+     "widget": {
+      "name": "dwd_adapter"
+     }
     },
     {
      "name": "window_frames",
-     "type": "",
-     "link": null
+     "type": "INT",
+     "link": null,
+     "localized_name": "window_frames",
+     "widget": {
+      "name": "window_frames"
+     }
     },
     {
      "name": "window_overlap",
-     "type": "",
-     "link": null
+     "type": "INT",
+     "link": null,
+     "localized_name": "window_overlap",
+     "widget": {
+      "name": "window_overlap"
+     }
     },
     {
      "name": "window_rope",
-     "type": "",
-     "link": null
+     "type": "COMBO",
+     "link": null,
+     "localized_name": "window_rope",
+     "widget": {
+      "name": "window_rope"
+     }
     },
     {
      "name": "vae_tileshare",
-     "type": "",
-     "link": null
+     "type": "BOOLEAN",
+     "link": null,
+     "localized_name": "vae_tileshare",
+     "widget": {
+      "name": "vae_tileshare"
+     }
     },
     {
      "name": "force_single_pass",
-     "type": "",
-     "link": null
+     "type": "BOOLEAN",
+     "link": null,
+     "localized_name": "force_single_pass",
+     "widget": {
+      "name": "force_single_pass"
+     }
     }
    ],
    "outputs": [
@@ -934,9 +1102,9 @@
     "Node name for S&R": "TelaSparkRef2VASampler"
    },
    "widgets_values": [
-    "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_bf16.safetensors",
     "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-    "minimax_h3_video_vae_int8_convrot.safetensors",
+    "minimax_h3_video_vae_fp16.safetensors",
     "minimax_h3_audio_vae_fp32.safetensors",
     "empty latent",
     "euler",
@@ -981,9 +1149,9 @@
     false
    ],
    "widgets_values_named": {
-    "checkpoint": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "checkpoint": "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_bf16.safetensors",
     "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-    "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+    "video_vae": "minimax_h3_video_vae_fp16.safetensors",
     "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
     "start_from": "empty latent",
     "sampler": "euler",
@@ -1274,8 +1442,12 @@
     },
     {
      "name": "video_path",
-     "type": "",
-     "link": null
+     "type": "STRING",
+     "link": null,
+     "localized_name": "video_path",
+     "widget": {
+      "name": "video_path"
+     }
     }
    ],
    "outputs": [
@@ -1290,7 +1462,7 @@
      ]
     }
    ],
-   "title": "MC: Build canvas latent",
+   "title": "MC: Build Canvas",
    "properties": {
     "Node name for S&R": "TelaSparkMotionContextCanvasLatent"
    },

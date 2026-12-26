@@ -88,6 +88,14 @@ class SamplerNodeTest(unittest.TestCase):
                     (), [], None, None, upscaling=dict(width=640, height=1024, knots="0.9,0", cfg=1.0, shift=12.0, loras=None))
         self.assertNotIn("pass1_latent_out", seen[0])
 
+    def test_the_built_in_defaults_are_the_bf16_checkpoint_and_the_fp16_vae(self):
+        # The standard this pack is tuned on; the README's Models table lists the same files.
+        for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
+            checkpoint = next(port for port in node.define_schema().inputs if port["id"] == "checkpoint")
+            self.assertEqual(checkpoint["default"], "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_bf16.safetensors")
+        self.assertEqual(latent_node.VIDEO_VAE, "minimax_h3_video_vae_fp16.safetensors")
+        self.assertEqual(latent_node.INT8_VIDEO_VAE, "minimax_h3_video_vae_int8_convrot.safetensors")
+
     def test_an_unquantized_vae_encodes_while_the_int8_build_decodes(self):
         """The engine decodes in int8 only, so a VAE that is not an int8 build names the encoder and
         the int8 build is looked up for the decoder."""

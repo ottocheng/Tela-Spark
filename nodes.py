@@ -13,7 +13,9 @@ from .backend import (
 
 MISSING_CHECKPOINT = "(add a MiniMax H3 video checkpoint)"
 ENCODER = "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
-VIDEO_VAE = "minimax_h3_video_vae_int8_convrot.safetensors"
+VIDEO_VAE = "minimax_h3_video_vae_fp16.safetensors"
+# Tela decodes in int8 only, so this build is the decoder whenever the chosen VAE is not int8.
+INT8_VIDEO_VAE = "minimax_h3_video_vae_int8_convrot.safetensors"
 AUDIO_VAE = "minimax_h3_audio_vae_fp32.safetensors"
 TelaLoRAStack = io.Custom("TELA_SPARK_LORA_STACK")
 

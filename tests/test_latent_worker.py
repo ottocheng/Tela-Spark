@@ -1,3 +1,4 @@
+import json
 import pathlib
 import sys
 import tempfile
@@ -5,6 +6,22 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import latent_worker
+
+
+def _weights(path, dtypes):
+    """A minimal safetensors file: one scalar tensor per name, stored in the given dtype."""
+    import struct
+
+    sizes = {"BF16": 2, "F16": 2, "F32": 4, "I8": 1, "U8": 1}
+    header, blob, offset = {}, b"", 0
+    for name, dtype in dtypes.items():
+        header[name] = {"dtype": dtype, "shape": [1], "data_offsets": [offset, offset + sizes[dtype]]}
+        blob += bytes(sizes[dtype])
+        offset += sizes[dtype]
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    raw += b" " * (-len(raw) % 8)
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + blob)
+    return path
 
 
 class TelaLatentTest(unittest.TestCase):
@@ -65,6 +82,37 @@ class TelaLatentTest(unittest.TestCase):
                    audio_vae="F:/audio.safetensors", tokenizer="F:/assets/tokenizer", vram_budget="12gb",
                    sampler="euler", knots="1,0", loras=[])
         self.assertIn("quant=dit=bf16", latent_worker.generation_options(job))
+
+    def test_precision_is_read_from_the_weights_not_from_the_file_name(self):
+        # A bf16 checkpoint renamed without "bf16", an int8 VAE renamed "fp16": the engine must still get
+        # what the tensors are. The header alone says: int8 builds carry I8 weight codes, NVFP4 U8.
+        with tempfile.TemporaryDirectory() as folder:
+            files = pathlib.Path(folder)
+            plain = str(_weights(files / "model.safetensors", {"blocks.0.proj.weight": "BF16", "scale": "F32"}))
+            int8 = str(_weights(files / "model_bf16.safetensors", {"blocks.0.proj.weight": "I8"}))
+            nvfp4 = str(_weights(files / "model.safetensors.nvfp4", {"blocks.0.proj.weight": "U8"}))
+            vae_fp16 = str(_weights(files / "video.safetensors", {"encoder.conv_in.weight": "F16"}))
+            vae_int8 = str(_weights(files / "video_fp16.safetensors", {"encoder.conv_in.weight": "I8"}))
+            base = dict(checkpoint="", text_encoder="E:/encoder.safetensors", video_vae=vae_int8,
+                        audio_vae="F:/audio.safetensors", tokenizer="F:/assets/tokenizer", vram_budget="12gb",
+                        sampler="euler", knots="1,0", loras=[])
+            for checkpoint, expected in ((plain, ["quant=dit=bf16"]), (int8, []), (nvfp4, ["quant=dit=nvfp4"])):
+                with self.subTest(checkpoint=checkpoint):
+                    options = latent_worker.generation_options(dict(base, checkpoint=checkpoint))
+                    self.assertEqual([o for o in options if o.startswith("quant=dit=")], expected)
+                    self.assertFalse([o for o in options if o.startswith("quant=vae-video-enc=")], "the I8 VAE stays int8")
+            options = latent_worker.generation_options(dict(base, video_vae=vae_fp16))
+            self.assertIn("quant=vae-video-enc=fp16", options)
+
+    def test_precision_falls_back_to_the_file_name_when_the_header_cannot_be_read(self):
+        base = dict(checkpoint="E:/x.safetensors", text_encoder="E:/encoder.safetensors", video_vae="F:/video.safetensors",
+                    audio_vae="F:/audio.safetensors", tokenizer="F:/assets/tokenizer", vram_budget="12gb",
+                    sampler="euler", knots="1,0", loras=[])
+        for name, expected in (("x.safetensors", []), ("x_bf16.safetensors", ["quant=dit=bf16"]),
+                               ("x-nvfp4.safetensors", ["quant=dit=nvfp4"]), ("x_int8_convrot.safetensors", [])):
+            with self.subTest(name=name):
+                options = latent_worker.generation_options(dict(base, checkpoint="E:/" + name))
+                self.assertEqual([o for o in options if o.startswith("quant=dit=")], expected)
 
     def test_generation_options_leaves_quantized_checkpoints_to_their_own_path(self):
         job = dict(checkpoint="", text_encoder="E:/encoder.safetensors", video_vae="F:/video.safetensors",

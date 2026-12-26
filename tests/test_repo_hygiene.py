@@ -1,7 +1,9 @@
 """The repository's own housekeeping: what git must never pick up, and that the two licence
 documents tell the same story about the engine patch."""
+import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -115,6 +117,41 @@ class LicenceWordingTest(unittest.TestCase):
         # The README's MIT sentence lists what is MIT; the patch is not in that list.
         self.assertNotIn("and the engine patch", readme)
         self.assertIn("tela-spark-patch/NOTICE.md", readme)
+
+
+class ModelsTableTest(unittest.TestCase):
+    """The README's Models table is the download list, and `install.py --check` reads the examples:
+    the two must name exactly the same model files."""
+
+    @staticmethod
+    def readme_models():
+        table = (ROOT / "README.md").read_text(encoding="utf-8").split("## Models", 1)[1].split("\n## ", 1)[0]
+        return set(re.findall(r"\| `[^`]+` \| `([^`]+\.safetensors)` \|", table))
+
+    @staticmethod
+    def example_models():
+        names = set()
+        for path in sorted((ROOT / "example_workflow").glob("*.json")):
+            for node in json.loads(path.read_text(encoding="utf-8")).get("nodes", []):
+                named = node.get("widgets_values_named")
+                if node.get("type") == "TelaSparkAddLoRA":
+                    names.add(named["lora"] if isinstance(named, dict) else node["widgets_values"][0])
+                if isinstance(named, dict):
+                    names.update(named[key] for key in ("checkpoint", "text_encoder", "video_vae", "audio_vae") if key in named)
+        return names
+
+    def test_the_models_table_names_exactly_what_the_examples_need(self):
+        needed = self.example_models()
+        if any("int8" not in name.lower() for name in self.example_video_vaes()):
+            needed.add("minimax_h3_video_vae_int8_convrot.safetensors")  # the decoder for a non-int8 VAE
+        self.assertEqual(self.readme_models(), needed)
+
+    @classmethod
+    def example_video_vaes(cls):
+        return {node["widgets_values_named"]["video_vae"]
+                for path in sorted((ROOT / "example_workflow").glob("*.json"))
+                for node in json.loads(path.read_text(encoding="utf-8")).get("nodes", [])
+                if isinstance(node.get("widgets_values_named"), dict) and "video_vae" in node["widgets_values_named"]}
 
 
 if __name__ == "__main__":

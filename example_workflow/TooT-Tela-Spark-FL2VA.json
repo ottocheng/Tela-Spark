@@ -715,8 +715,12 @@
     },
     {
      "name": "video_path",
-     "type": "",
-     "link": null
+     "type": "STRING",
+     "link": null,
+     "localized_name": "video_path",
+     "widget": {
+      "name": "video_path"
+     }
     }
    ],
    "outputs": [
@@ -731,7 +735,7 @@
      ]
     }
    ],
-   "title": "MC: Build canvas latent",
+   "title": "MC: Build Canvas",
    "properties": {
     "Node name for S&R": "TelaSparkMotionContextCanvasLatent"
    },
@@ -1488,7 +1492,7 @@
    "widgets_values": [
     "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
     "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-    "minimax_h3_video_vae_int8_convrot.safetensors",
+    "minimax_h3_video_vae_fp16.safetensors",
     "minimax_h3_audio_vae_fp32.safetensors",
     "empty latent",
     "euler",
@@ -1535,7 +1539,7 @@
    "widgets_values_named": {
     "checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
     "text_encoder": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-    "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+    "video_vae": "minimax_h3_video_vae_fp16.safetensors",
     "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
     "start_from": "empty latent",
     "sampler": "euler",

@@ -1,7 +1,12 @@
+import contextlib
 import importlib.util
+import io
 import json
 import pathlib
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("resync_workflows", ROOT / "scripts" / "resync_workflows.py")
@@ -102,6 +107,75 @@ class ResyncWorkflowsTest(unittest.TestCase):
         self.assertEqual(report, (0, []))
         self.assertEqual(node["widgets_values"], ["", ""])
         self.assertEqual(node["widgets_values_named"], {"latent_path": "", "video_path": ""})
+
+    def test_a_widget_the_node_gained_gets_a_typed_input_with_its_widget_marker(self):
+        # ComfyUI keeps an input a typed widget only when it carries its widget marker; without one it
+        # comes up as a bare socket with nothing to type into.
+        node = {
+            "type": "TelaSparkMotionContextCanvasLatent",
+            "inputs": [{"localized_name": "frames", "name": "frames", "type": "INT", "widget": {"name": "frames"}, "link": None}],
+            "widgets_values": [39], "widgets_values_named": {"frames": 39},
+        }
+        resync_workflows.resync_node(node, ["frames", "video_path"], {"video_path": ""})
+        self.assertEqual(node["inputs"][1], {"localized_name": "video_path", "name": "video_path", "type": "STRING",
+                                             "widget": {"name": "video_path"}, "link": None})
+
+    def test_a_widget_input_saved_without_its_type_or_marker_is_repaired(self):
+        node = {
+            "type": "TelaSparkMotionContextCanvasLatent",
+            "inputs": [{"name": "video_path", "type": "", "link": None}],
+            "widgets_values": [""], "widgets_values_named": {"video_path": ""},
+        }
+        resync_workflows.resync_node(node, ["video_path"], {"video_path": ""})
+        self.assertEqual(node["inputs"][0], {"localized_name": "video_path", "name": "video_path", "type": "STRING",
+                                             "widget": {"name": "video_path"}, "link": None})
+
+    def test_every_widget_input_gets_the_socket_type_comfyui_saves_for_it(self):
+        # Workflows resynced before this wrote widget inputs with an empty type; ComfyUI's own saves
+        # carry COMBO / INT / FLOAT / BOOLEAN / STRING and the widget marker for every widget.
+        node = {"type": "TelaSparkRef2VASampler",
+                "inputs": [{"name": "checkpoint", "type": "", "link": None}, {"name": "steps", "type": "", "link": None}],
+                "widgets_values": ["m.safetensors", 4], "widgets_values_named": {"checkpoint": "m.safetensors", "steps": 4}}
+        resync_workflows.resync_node(node, ["checkpoint", "steps"], {"checkpoint": "m", "steps": 4},
+                                     {"checkpoint": "COMBO", "steps": "INT"})
+        self.assertEqual(node["inputs"], [
+            {"localized_name": "checkpoint", "name": "checkpoint", "type": "COMBO", "link": None, "widget": {"name": "checkpoint"}},
+            {"localized_name": "steps", "name": "steps", "type": "INT", "link": None, "widget": {"name": "steps"}}])
+
+    def test_node_schemas_record_each_widgets_saved_type(self):
+        canvas = resync_workflows.node_schemas()["TelaSparkMotionContextCanvasLatent"]
+        self.assertEqual(canvas["types"], {"frames": "INT", "tail_frames": "INT", "enabled": "BOOLEAN",
+                                           "geiru_drop": "BOOLEAN", "video_path": "STRING"})
+
+    def test_port_default_survives_an_empty_combo(self):
+        self.assertIsNone(resync_workflows._port_default({"type": "Combo", "options": []}))
+
+    def test_new_widgets_land_in_schema_order_among_the_saved_values(self):
+        node = {"widgets_values": [1, True], "widgets_values_named": {"frames": 1, "enabled": True}}
+        resync_workflows.add_new_widgets(node, ["frames", "tail_frames", "enabled", "video_path"],
+                                         {"tail_frames": 22, "video_path": ""})
+        self.assertEqual(list(node["widgets_values_named"]), ["frames", "tail_frames", "enabled", "video_path"])
+        self.assertEqual(node["widgets_values"], [1, 22, True, ""])
+
+    def test_dry_run_reports_only_the_files_that_would_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            schema = resync_workflows.node_schemas()["TelaSparkMotionContextCanvasLatent"]
+            in_line = {"nodes": [{"id": 1, "type": "TelaSparkMotionContextCanvasLatent", "inputs": [], "links": [],
+                                  "widgets_values": [], "widgets_values_named": {}}], "links": []}
+            resync_workflows.resync_node(in_line["nodes"][0], schema["inputs"], schema["defaults"], schema["types"])
+            paths = []
+            for name, workflow in (("in_line.json", in_line), ("behind.json", {"nodes": [
+                    {"id": 1, "type": "TelaSparkMotionContextCanvasLatent", "inputs": [], "links": [],
+                     "widgets_values": [], "widgets_values_named": {}}], "links": []})):
+                path = pathlib.Path(folder) / name
+                path.write_text(json.dumps(workflow), encoding="utf-8")
+                paths.append(str(path))
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["resync_workflows.py", "--dry-run", *paths]), contextlib.redirect_stdout(out):
+                resync_workflows.main()
+            self.assertIn("in_line.json: already in line", out.getvalue())
+            self.assertIn("behind.json: TelaSparkMotionContextCanvasLatent", out.getvalue())
+            self.assertIn("1 file(s) would be resynced", out.getvalue())
 
     def test_node_schemas_record_each_widgets_default(self):
         schemas = resync_workflows.node_schemas()

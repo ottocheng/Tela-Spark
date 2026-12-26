@@ -4,6 +4,7 @@ import ctypes as c
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 
 
@@ -168,6 +169,25 @@ def video_shape(width, height, frames, latent_floats):
     return shape
 
 
+def weight_codes(path):
+    """How a safetensors file stores its `*.weight` tensors: "i8" or "u8" for quantized builds, "" for
+    none, None when the header cannot be read. The header alone is read, so this costs no load."""
+    try:
+        with open(path, "rb") as handle:
+            (header_bytes,) = struct.unpack("<Q", handle.read(8))
+            header = json.loads(handle.read(header_bytes))
+    except (OSError, ValueError, struct.error):
+        return None
+    dtypes = {tensor.get("dtype") for name, tensor in header.items() if name.endswith("weight")}
+    return "i8" if "I8" in dtypes else "u8" if "U8" in dtypes else ""
+
+
+def int8_build(path):
+    """Whether a checkpoint or VAE is an int8 build, by its tensors; by its name when unreadable."""
+    codes = weight_codes(path)
+    return "int8" in Path(path).name.lower() if codes is None else codes == "i8"
+
+
 def model_quant_options(checkpoint, text_encoder, video_vae):
     """Explicit `quant=` options matching what each file actually is.
 
@@ -179,16 +199,19 @@ def model_quant_options(checkpoint, text_encoder, video_vae):
     Tela recognises NVFP4 and INT4 checkpoints by content and nothing else, so a bf16 file has to
     be asked for or it is quantized to the int8 default on load. Its reference encoder is int8
     whatever the VAE file, and that path also drifts between runs; an unquantized VAE encodes in
-    fp16 and reproduces bit for bit."""
+    fp16 and reproduces bit for bit. What a file is, is read from its tensors, not its name."""
     options = []
-    dit = Path(checkpoint).name.lower()
-    if "nvfp4" in dit:
+    dit = weight_codes(checkpoint)
+    if dit is None:
+        name = Path(checkpoint).name.lower()
+        dit = "u8" if "nvfp4" in name else "" if "bf16" in name else "i8"
+    if dit == "u8":
         options.append("quant=dit=nvfp4")
-    elif "bf16" in dit:
+    elif dit == "":
         options.append("quant=dit=bf16")
     if "int4" in text_encoder.lower() or "w4a8" in text_encoder.lower():
         options.append("quant=text=w4a8")
-    if "int8" not in Path(video_vae).name.lower():
+    if not int8_build(video_vae):
         options.append("quant=vae-video-enc=fp16")
     return options
 

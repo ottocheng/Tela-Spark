@@ -303,6 +303,22 @@ class CanvasFromDeliveredVideoTest(unittest.TestCase):
             for slot in range(7):
                 torch.testing.assert_close(canvas[:, slot], torch.ones(24, 2, 2))
 
+    def test_off_grid_tail_frames_round_the_window_up_to_the_latent_grid(self):
+        # 16 carried frames are not a whole number of latent steps. The window is encoded as the next
+        # valid length, and the canvas builder then pins the rows that start below 16, as it always did.
+        for geiru_drop, encoded in ((False, 22), (True, 39)):
+            with self.subTest(geiru_drop=geiru_drop), tempfile.TemporaryDirectory() as folder, \
+                    _comfy_dirs(pathlib.Path(folder)) as dirs:
+                calls, out, store = self._canvas_from_video(dirs, _rows(7 + 5 * geiru_drop), tail_frames=16, geiru_drop=geiru_drop)
+                output, _input_dir, _temp = dirs
+                self.assertEqual(calls, [((output / "video" / "prev.mp4").resolve(), encoded)])
+                canvas = store[str(pathlib.Path(out.args[0]).resolve())]["latent"]
+                # Starts below 16 in a 243-frame clip: 0, 1, 5, 9, 13 -> five rows, filled with the five
+                # rows before the dropped cycle, exactly as the latent path filled them.
+                for slot, value in enumerate((3, 4, 5, 6, 7)):
+                    torch.testing.assert_close(canvas[:, slot], torch.full((24, 2, 2), float(value)))
+                self.assertEqual(torch.count_nonzero(canvas[:, 5:]).item(), 0)
+
     def test_pass_1_size_follows_the_previous_clips_shape(self):
         for height, width, expected in ((1088, 1920, (1344, 768)), (1080, 1440, (1344, 768)),
                                         (1920, 1088, (768, 1344)), (1440, 1080, (768, 1344)),

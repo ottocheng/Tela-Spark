@@ -6,8 +6,9 @@ and ref_audio_ 0-3, and the unindexed `ref_video_audio` became `ref_video_audio_
 lists the node's inputs explicitly, so this rewrites that list to the live schema order and carries
 every link across BY NAME.
 
-It also drops widgets a node no longer has (on 25 Dec 2026, `spark_tau` from the samplers, and the
-old canvas-node fields `video_path`/`fill`/`gain`) from the saved values. ComfyUI restores widget
+It also drops widgets a node no longer has (on 25 Dec 2026, `spark_tau` from the samplers; on 27 Dec
+2026, `latent_path` from the canvas node) from the saved values, and gives a widget the node gained
+its default and a properly typed, marked input. ComfyUI restores widget
 values by position, so the widget has to go from the named values, the input list and the positional
 array together; left in any of them, every later value shifts by one.
 
@@ -15,7 +16,8 @@ Rebuilding from the schema rather than patching in place is what keeps this safe
 to the socket it was connected to, never to a position, so nothing can land on the wrong input when
 sockets are added or removed. Link-table target slots are rewritten to match the rebuilt input list.
 
-Reports every file, how many links it carried, and refuses to write if any link would be lost. Run
+Reports every file (in line, or what it carried and dropped) and refuses to write if any link would
+be lost. Run
 it with ComfyUI's Python, then reload the workflow:
 
     python3 scripts/resync_workflows.py [--dry-run] [workflow.json ...]
@@ -32,6 +34,8 @@ PACK_MODULES = ("sampler_node", "motion_context_node", "nodes", "resolution_node
 # resync your own — a saved workflow lists the node's inputs explicitly, so one written against an
 # older socket layout will not match the node until it is rebuilt.
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The socket type ComfyUI writes for each kind of widget.
+WIDGET_SOCKET_TYPES = {"Combo": "COMBO", "Float": "FLOAT", "Int": "INT", "String": "STRING", "Boolean": "BOOLEAN"}
 DEFAULT_TARGETS = [os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-Ref2VA.json"),
                    os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-FL2VA.json")]
 
@@ -48,19 +52,22 @@ def _pack_node_classes():
 
 
 def node_schemas():
-    """Each pack node's real input order and widget order, taken from the nodes themselves."""
+    """Each pack node's real input order, widget order, widget defaults and saved socket types, taken
+    from the nodes themselves."""
     schemas = {}
     for node_class in _pack_node_classes():
         schema = node_class.define_schema()
         inputs = schema.inputs or []
-        widgets, defaults = [], {}
+        widgets, defaults, types = [], {}, {}
         for port in inputs:
             if port.get("type") in ("Combo", "Float", "Int", "String", "Boolean") and not port.get("force_input"):
                 widgets.append(port["id"])
                 defaults[port["id"]] = _port_default(port)
+                types[port["id"]] = WIDGET_SOCKET_TYPES[port["type"]]
                 if port["id"] == "seed":
                     widgets.append("control_after_generate")
-        schemas[schema.node_id] = {"inputs": [port["id"] for port in inputs], "widgets": widgets, "defaults": defaults}
+        schemas[schema.node_id] = {"inputs": [port["id"] for port in inputs], "widgets": widgets,
+                                   "defaults": defaults, "types": types}
     return schemas
 
 
@@ -69,7 +76,7 @@ def _port_default(port):
     if "default" in port:
         return port["default"]
     if port["type"] == "Combo":
-        return port.get("options", [None])[0]
+        return (port.get("options") or [None])[0]
     return {"String": "", "Boolean": False, "Int": 0, "Float": 0.0}.get(port["type"])
 
 
@@ -100,7 +107,7 @@ def drop_removed_widgets(node, order):
 
 
 def add_new_widgets(node, order, defaults):
-    """Give a widget the node gained its default in both value lists, in schema order."""
+    """Give a widget the node gained its default, in schema order, in both value lists."""
     named, positional = node.get("widgets_values_named"), node.get("widgets_values")
     if not isinstance(named, dict):
         return
@@ -108,19 +115,30 @@ def add_new_widgets(node, order, defaults):
     for name in order:
         if name not in named and name in defaults:
             named[name] = defaults[name]
+    widgets = [name for name in order if name in named]
+    if "control_after_generate" in named:
+        widgets.insert(widgets.index("seed") + 1 if "seed" in widgets else len(widgets), "control_after_generate")
+    ordered = {name: named[name] for name in widgets + [name for name in named if name not in widgets]}
+    if list(ordered) != list(named):
+        named.clear()
+        named.update(ordered)
     if aligned:
-        widgets = [name for name in order if name in named]
-        if "control_after_generate" in named:
-            widgets.insert(widgets.index("seed") + 1, "control_after_generate")
         positional[:] = [named[name] for name in widgets]
 
 
-def resync_node(node, order, defaults=None):
+def _widget_entry(name, port_types):
+    """A widget's input the way ComfyUI saves it: typed, and marked as the widget's own socket."""
+    return {"localized_name": name, "name": name, "type": port_types.get(name) or _default_type(name),
+            "widget": {"name": name}, "link": None}
+
+
+def resync_node(node, order, defaults=None, types=None):
     """Bring one pack node in line with `order`.
 
     Returns (links carried, widgets dropped), or None when a link sits on a socket that no longer
     exists, in which case the node is left untouched.
     """
+    defaults, port_types = defaults or {}, types or {}
     saved, links = {}, {}
     for entry in node.get("inputs", []):
         original = entry.get("name")
@@ -132,21 +150,26 @@ def resync_node(node, order, defaults=None):
         return None
 
     dropped = drop_removed_widgets(node, order)
-    add_new_widgets(node, order, defaults or {})
+    add_new_widgets(node, order, defaults)
     rebuilt = []
     for name in order:
         item = saved.get(name)
         if item is None:
-            rebuilt.append({"name": name, "type": _default_type(name), "link": None})
+            rebuilt.append(_widget_entry(name, port_types) if name in defaults
+                           else {"name": name, "type": _default_type(name), "link": None})
             continue
         entry, renamed = item
         if renamed:
             entry["name"] = name
         entry["link"] = links.get(name)
-        socket_type = entry.get("type") or _default_type(name)
+        socket_type = entry.get("type") or port_types.get(name) or _default_type(name)
         if socket_type == "TELA_LORA_STACK":
             socket_type = "TELA_SPARK_LORA_STACK"
         entry["type"] = socket_type
+        if name in defaults:
+            # ComfyUI saves a widget's input typed and marked; an entry without the marker is a bare socket.
+            entry.setdefault("localized_name", name)
+            entry.setdefault("widget", {"name": name})
         rebuilt.append(entry)
     node["inputs"] = rebuilt
     return len(links), dropped
@@ -179,7 +202,7 @@ def _default_type(name):
         return "LATENT"
     if name in ("lora_stack", "upscaling_lora_stack"):
         return "TELA_SPARK_LORA_STACK"
-    if name in ("prompt", "canvas_latent", "canvas_latent_path", "mask", "refmod"):
+    if name in ("prompt", "canvas_latent", "canvas_latent_path", "mask", "refmod", "video_path"):
         return "STRING"
     return ""
 
@@ -200,26 +223,30 @@ def main():
         if "nodes" not in workflow:
             print(f"  skip (API format): {os.path.basename(path)}")
             continue
-        touched = False
+        before = json.dumps(workflow, sort_keys=True)
+        refused = False
         for node in workflow["nodes"]:
             schema = schemas.get(node.get("type"))
             if schema is None:
                 continue
-            report = resync_node(node, schema["inputs"], schema["defaults"])
+            report = resync_node(node, schema["inputs"], schema["defaults"], schema["types"])
             if report is None:
                 print(f"  !! {os.path.basename(path)}: {node['type']} has links on sockets that no longer exist; "
                       "left untouched")
+                refused = True
                 continue
             links, dropped = report
             resync_links(workflow, node)
             print(f"  {os.path.basename(path)}: {node['type']}, {len(schema['inputs'])} inputs, {links} links carried by name"
                   + (f", dropped {', '.join(dropped)}" if dropped else ""))
-            touched = True
-        if touched:
-            changed += 1
-            if not args.dry_run:
-                with open(path, "w", encoding="utf-8") as handle:
-                    handle.write(json.dumps(workflow, indent=1, ensure_ascii=False) + "\n")
+        name = os.path.basename(path)
+        if json.dumps(workflow, sort_keys=True) == before:
+            print(f"  {name}: {'left untouched' if refused else 'already in line'}")
+            continue
+        changed += 1
+        if not args.dry_run:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(workflow, indent=1, ensure_ascii=False) + "\n")
     print(f"\n  {changed} file(s) {'would be ' if args.dry_run else ''}resynced")
     return 0
 
