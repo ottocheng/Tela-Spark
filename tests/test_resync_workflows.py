@@ -31,6 +31,53 @@ class ResyncWorkflowsTest(unittest.TestCase):
         self.assertEqual(node["widgets_values"], ["model.safetensors", "on"])
         self.assertEqual(node["widgets_values_named"], {"checkpoint": "model.safetensors", "spark": "on"})
 
+    def test_drops_stale_named_widgets_without_reordering_positional_values_already_in_schema_order(self):
+        node = {
+            "type": "TelaSparkMotionContextCanvasLatent",
+            "inputs": [
+                {"name": "latent_path", "type": "STRING", "link": None},
+                {"name": "frames", "type": "INT", "link": None},
+                {"name": "tail_frames", "type": "INT", "link": None},
+                {"name": "enabled", "type": "BOOLEAN", "link": None},
+                {"name": "geiru_drop", "type": "BOOLEAN", "link": None},
+            ],
+            "widgets_values": ["", 90, 22, True, True],
+            "widgets_values_named": {
+                "video_path": "", "frames": 90, "tail_frames": 22, "enabled": True,
+                "fill": "mean", "latent_path": "", "geiru_drop": True, "gain": 1,
+            },
+        }
+        dropped = resync_workflows.drop_removed_widgets(
+            node, ["latent_path", "frames", "tail_frames", "enabled", "geiru_drop"])
+        self.assertEqual(dropped, ["video_path", "fill", "gain"])
+        self.assertEqual(list(node["widgets_values_named"]),
+                         ["latent_path", "frames", "tail_frames", "enabled", "geiru_drop"])
+        self.assertEqual(node["widgets_values"], ["", 90, 22, True, True])
+
+    def test_reuses_saved_input_entries_and_creates_minimal_only_for_new_names(self):
+        node = {
+            "type": "TelaSparkRef2VASampler",
+            "inputs": [
+                {"name": "prompt", "type": "STRING", "localized_name": "prompt", "shape": 7, "link": 3},
+                {"name": "ref_video_audio", "type": "AUDIO", "localized_name": "audio", "link": 5},
+                {"name": "gone_socket", "type": "LATENT", "link": None},
+            ],
+            "widgets_values": ["a"],
+            "widgets_values_named": {"prompt": "a"},
+        }
+        report = resync_workflows.resync_node(
+            node, ["prompt", "ref_video_audio_0", "ref_image_0", "samples"])
+        self.assertEqual(report, (2, []))
+        entries = {entry["name"]: entry for entry in node["inputs"]}
+        self.assertEqual(entries["prompt"]["localized_name"], "prompt")
+        self.assertEqual(entries["prompt"]["shape"], 7)
+        self.assertEqual(entries["prompt"]["link"], 3)
+        self.assertEqual(entries["ref_video_audio_0"]["localized_name"], "audio")
+        self.assertEqual(entries["ref_video_audio_0"]["link"], 5)
+        self.assertEqual(entries["ref_image_0"],
+                         {"name": "ref_image_0", "type": "IMAGE", "link": None})
+        self.assertEqual(entries["samples"], {"name": "samples", "type": "LATENT", "link": None})
+
     def test_refuses_to_touch_a_node_whose_link_would_be_lost(self):
         node = {"type": "TelaSparkRef2VASampler",
                 "inputs": [{"name": "gone_socket", "type": "LATENT", "link": 3}, {"name": "checkpoint", "link": None}],
@@ -39,13 +86,89 @@ class ResyncWorkflowsTest(unittest.TestCase):
         self.assertIsNone(resync_workflows.resync_node(node, ["checkpoint"]))
         self.assertEqual(json.dumps(node, sort_keys=True), before)
 
-    def test_live_schema_covers_both_samplers_and_has_no_spark_tau(self):
+    def test_lora_stack_default_type_is_the_registered_type(self):
+        self.assertEqual(resync_workflows._default_type("lora_stack"), "TELA_SPARK_LORA_STACK")
+        self.assertEqual(resync_workflows._default_type("upscaling_lora_stack"), "TELA_SPARK_LORA_STACK")
+
+    def test_live_schema_covers_pack_nodes_and_has_no_spark_tau(self):
         schema = resync_workflows.live_schema()
-        self.assertEqual(sorted(schema), ["TelaSparkFL2VASampler", "TelaSparkRef2VASampler"])
+        self.assertTrue({"TelaSparkFL2VASampler", "TelaSparkRef2VASampler"} <= set(schema))
+        self.assertIn("TelaSparkResolution", schema)
+        self.assertNotIn("TelaSparkResolutionPreset", schema)
         for node_type, order in schema.items():
             with self.subTest(node=node_type):
                 self.assertNotIn("spark_tau", order)
-                self.assertIn("spark_warmup", order)
+        for node_type in ("TelaSparkFL2VASampler", "TelaSparkRef2VASampler"):
+            self.assertIn("spark_warmup", schema[node_type])
+
+
+class ExampleWorkflowTest(unittest.TestCase):
+    def load(self, path):
+        return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+
+    def test_every_pack_nodes_inputs_follow_the_schema_order(self):
+        """Every Tela node's saved input list is rebuilt from the schema, samplers included, so a
+        link's slot never depends on where an older save put an input."""
+        schemas = resync_workflows.node_schemas()
+        for path in resync_workflows.DEFAULT_TARGETS:
+            workflow = self.load(path)
+            for node in workflow["nodes"]:
+                schema = schemas.get(node.get("type"))
+                if schema is None:
+                    continue
+                with self.subTest(workflow=pathlib.Path(path).name, node=node["id"], type=node["type"]):
+                    self.assertEqual([entry["name"] for entry in node.get("inputs", [])], schema["inputs"])
+
+    def test_every_link_target_slot_names_the_input_owning_that_link(self):
+        schemas = resync_workflows.live_schema()
+        for path in resync_workflows.DEFAULT_TARGETS:
+            workflow = self.load(path)
+            nodes = {node["id"]: node for node in workflow["nodes"]}
+            for link in workflow["links"]:
+                link_id, _, _, target_id, target_slot, link_type = link
+                with self.subTest(workflow=pathlib.Path(path).name, link=link_id):
+                    inputs = nodes[target_id].get("inputs", [])
+                    self.assertLess(target_slot, len(inputs),
+                                    f"link {link_id} target slot {target_slot} is out of range")
+                    entry = inputs[target_slot]
+                    self.assertEqual(entry.get("link"), link_id)
+                    if nodes[target_id].get("type") in schemas and entry.get("type"):
+                        self.assertEqual(entry.get("type"), link_type)
+            max_link_id = max(link[0] for link in workflow["links"])
+            self.assertGreaterEqual(workflow["last_link_id"], max_link_id,
+                                    f"{pathlib.Path(path).name}: last_link_id is stale")
+
+    def test_every_tela_node_named_widgets_match_its_schema(self):
+        schemas = resync_workflows.node_schemas()
+        for path in resync_workflows.DEFAULT_TARGETS:
+            workflow = self.load(path)
+            for node in workflow["nodes"]:
+                schema = schemas.get(node.get("type"))
+                if schema is None:
+                    continue
+                widgets = schema["widgets"]
+                named = node.get("widgets_values_named")
+                with self.subTest(workflow=pathlib.Path(path).name, node=node.get("id"),
+                                  type=node.get("type")):
+                    if named is None:
+                        continue
+                    self.assertEqual(list(named), widgets)
+                    positional = node.get("widgets_values")
+                    if isinstance(positional, list):
+                        self.assertEqual(len(positional), len(widgets))
+                        for index, name in enumerate(widgets):
+                            self.assertEqual(positional[index], named[name],
+                                             f"widget {index} ({name})")
+
+    def test_fl2va_saved_input_metadata_survives(self):
+        path = pathlib.Path(resync_workflows.DEFAULT_TARGETS[1])
+        workflow = self.load(path)
+        node = next(n for n in workflow["nodes"] if n.get("type") == "TelaSparkFL2VASampler")
+        inputs = {entry["name"]: entry for entry in node["inputs"]}
+        self.assertIn("localized_name", inputs["prompt"])
+        self.assertIn("shape", inputs["prompt"])
+        self.assertIn("widget", inputs["upscaling"])
+        self.assertIn("localized_name", inputs["canvas_latent"])
 
 
 if __name__ == "__main__":

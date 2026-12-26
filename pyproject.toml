@@ -1,7 +1,7 @@
 [project]
 name = "tela-spark"
 version = "0.5.1"
-description = "Run MiniMax H3 FL2VA and Ref2VA in ComfyUI with Tela, use acceleration LoRAs, and refine upscaled video latents in a second pass."
+description = "Run MiniMax H3 FL2VA and Ref2VA in ComfyUI with Tela, use acceleration LoRAs, and upscale a 768P render to 2K with a second sampling pass in the same session."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

@@ -85,13 +85,6 @@
    "mode": 0,
    "inputs": [
     {
-     "localized_name": "stack",
-     "name": "stack",
-     "shape": 7,
-     "type": "TELA_SPARK_LORA_STACK",
-     "link": null
-    },
-    {
      "localized_name": "lora",
      "name": "lora",
      "type": "COMBO",
@@ -116,6 +109,13 @@
      "widget": {
       "name": "apply_mode"
      },
+     "link": null
+    },
+    {
+     "localized_name": "stack",
+     "name": "stack",
+     "shape": 7,
+     "type": "TELA_SPARK_LORA_STACK",
      "link": null
     }
    ],
@@ -719,6 +719,11 @@
       "name": "geiru_drop"
      },
      "link": null
+    },
+    {
+     "name": "target",
+     "type": "LATENT",
+     "link": null
     }
    ],
    "outputs": [
@@ -733,7 +738,7 @@
    ],
    "title": "MC: Build canvas latent",
    "properties": {
-    "Node name for S&R": "TelaSparkMotionContextCanvas"
+    "Node name for S&R": "TelaSparkMotionContextCanvasLatent"
    },
    "widgets_values": [
     "",
@@ -743,14 +748,11 @@
     true
    ],
    "widgets_values_named": {
-    "video_path": "",
+    "latent_path": "",
     "frames": 90,
     "tail_frames": 22,
     "enabled": true,
-    "fill": "mean",
-    "latent_path": "",
-    "geiru_drop": true,
-    "gain": 1
+    "geiru_drop": true
    }
   },
   {
@@ -843,13 +845,6 @@
      "link": 29
     },
     {
-     "localized_name": "audio",
-     "name": "audio",
-     "shape": 7,
-     "type": "AUDIO",
-     "link": 30
-    },
-    {
      "localized_name": "trim_frames",
      "name": "trim_frames",
      "type": "INT",
@@ -857,6 +852,13 @@
       "name": "trim_frames"
      },
      "link": null
+    },
+    {
+     "localized_name": "audio",
+     "name": "audio",
+     "shape": 7,
+     "type": "AUDIO",
+     "link": 30
     },
     {
      "localized_name": "enabled",
@@ -940,7 +942,7 @@
    ],
    "title": "MC Save",
    "properties": {
-    "Node name for S&R": "TelaSparkMotionContextSaveFrames"
+    "Node name for S&R": "TelaSparkMotionContextSaveLatent"
    },
    "widgets_values": [
     "tela_mc/latent"
@@ -1020,62 +1022,6 @@
      "name": "samples",
      "type": "LATENT",
      "link": 23
-    },
-    {
-     "localized_name": "prompt",
-     "name": "prompt",
-     "shape": 7,
-     "type": "STRING",
-     "link": 24
-    },
-    {
-     "localized_name": "lora_stack",
-     "name": "lora_stack",
-     "shape": 7,
-     "type": "TELA_SPARK_LORA_STACK",
-     "link": 25
-    },
-    {
-     "localized_name": "first_frame",
-     "name": "first_frame",
-     "shape": 7,
-     "type": "IMAGE",
-     "link": 26
-    },
-    {
-     "localized_name": "last_frame",
-     "name": "last_frame",
-     "shape": 7,
-     "type": "IMAGE",
-     "link": 32
-    },
-    {
-     "localized_name": "source_audio",
-     "name": "source_audio",
-     "shape": 7,
-     "type": "AUDIO",
-     "link": null
-    },
-    {
-     "localized_name": "canvas",
-     "name": "canvas",
-     "shape": 7,
-     "type": "STRING",
-     "link": null
-    },
-    {
-     "localized_name": "canvas_latent",
-     "name": "canvas_latent",
-     "shape": 7,
-     "type": "STRING",
-     "link": 27
-    },
-    {
-     "localized_name": "mask",
-     "name": "mask",
-     "shape": 7,
-     "type": "STRING",
-     "link": 28
     },
     {
      "localized_name": "model",
@@ -1240,6 +1186,112 @@
      "link": null
     },
     {
+     "localized_name": "prompt",
+     "name": "prompt",
+     "shape": 7,
+     "type": "STRING",
+     "link": 24
+    },
+    {
+     "localized_name": "lora_stack",
+     "name": "lora_stack",
+     "shape": 7,
+     "type": "TELA_SPARK_LORA_STACK",
+     "link": 25
+    },
+    {
+     "localized_name": "first_frame",
+     "name": "first_frame",
+     "shape": 7,
+     "type": "IMAGE",
+     "link": 26
+    },
+    {
+     "localized_name": "last_frame",
+     "name": "last_frame",
+     "shape": 7,
+     "type": "IMAGE",
+     "link": 32
+    },
+    {
+     "localized_name": "source_audio",
+     "name": "source_audio",
+     "shape": 7,
+     "type": "AUDIO",
+     "link": null
+    },
+    {
+     "localized_name": "upscaling",
+     "name": "upscaling",
+     "shape": 7,
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "upscaling"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_width",
+     "name": "upscaling_width",
+     "type": "INT",
+     "widget": {
+      "name": "upscaling_width"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_height",
+     "name": "upscaling_height",
+     "type": "INT",
+     "widget": {
+      "name": "upscaling_height"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_steps",
+     "name": "upscaling_steps",
+     "type": "INT",
+     "widget": {
+      "name": "upscaling_steps"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_denoise",
+     "name": "upscaling_denoise",
+     "type": "FLOAT",
+     "widget": {
+      "name": "upscaling_denoise"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_cfg",
+     "name": "upscaling_cfg",
+     "type": "FLOAT",
+     "widget": {
+      "name": "upscaling_cfg"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_shift",
+     "name": "upscaling_shift",
+     "type": "FLOAT",
+     "widget": {
+      "name": "upscaling_shift"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_lora_stack",
+     "name": "upscaling_lora_stack",
+     "shape": 7,
+     "type": "TELA_SPARK_LORA_STACK",
+     "link": null
+    },
+    {
      "localized_name": "refmod",
      "name": "refmod",
      "shape": 7,
@@ -1350,6 +1402,20 @@
      "link": null
     },
     {
+     "localized_name": "canvas",
+     "name": "canvas",
+     "shape": 7,
+     "type": "STRING",
+     "link": null
+    },
+    {
+     "localized_name": "canvas_latent",
+     "name": "canvas_latent",
+     "shape": 7,
+     "type": "STRING",
+     "link": 27
+    },
+    {
      "localized_name": "canvas_strength",
      "name": "canvas_strength",
      "shape": 7,
@@ -1358,6 +1424,13 @@
       "name": "canvas_strength"
      },
      "link": null
+    },
+    {
+     "localized_name": "mask",
+     "name": "mask",
+     "shape": 7,
+     "type": "STRING",
+     "link": 28
     },
     {
      "localized_name": "ref_mask",
@@ -1479,6 +1552,13 @@
     12288,
     0.2,
     "auto",
+    false,
+    0,
+    0,
+    2,
+    0.5,
+    1.0,
+    12.0,
     "",
     "auto",
     "auto",
@@ -1519,6 +1599,13 @@
     "spark_min_rows": 12288,
     "spark_topk": 0.2,
     "qkv_chunk": "auto",
+    "upscaling": false,
+    "upscaling_width": 0,
+    "upscaling_height": 0,
+    "upscaling_steps": 2,
+    "upscaling_denoise": 0.5,
+    "upscaling_cfg": 1.0,
+    "upscaling_shift": 12.0,
     "refmod": "",
     "gpu_limit": "auto",
     "preload_codecs": "auto",
@@ -1686,7 +1773,7 @@
    9,
    0,
    20,
-   1,
+   19,
    "STRING"
   ],
   [
@@ -1694,7 +1781,7 @@
    4,
    0,
    20,
-   2,
+   20,
    "TELA_SPARK_LORA_STACK"
   ],
   [
@@ -1702,7 +1789,7 @@
    1,
    0,
    20,
-   3,
+   21,
    "IMAGE"
   ],
   [
@@ -1710,7 +1797,7 @@
    14,
    0,
    20,
-   7,
+   44,
    "STRING"
   ],
   [
@@ -1718,7 +1805,7 @@
    15,
    0,
    20,
-   8,
+   46,
    "STRING"
   ],
   [
@@ -1734,7 +1821,7 @@
    20,
    1,
    16,
-   1,
+   2,
    "AUDIO"
   ],
   [
@@ -1750,7 +1837,7 @@
    21,
    0,
    20,
-   4,
+   22,
    "IMAGE"
   ],
   [

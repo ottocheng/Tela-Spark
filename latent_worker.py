@@ -1,9 +1,7 @@
 """Run Tela's H3 ABI in a separate process and transfer its native video latent."""
 
-from contextlib import nullcontext
 import ctypes as c
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -129,9 +127,14 @@ class RenderProgress:
         self.steps = steps
         self.log_path = log_path
         self.windowed = False
+        self.sample_starts = 0
+        # 1 for a one-pass render; 2 once an upscaling job's second SAMPLE_START arrives.
+        self.pass_no = 1
 
     def update(self, stage: int, step: int, steps: int, block: int, blocks: int) -> tuple[int, int] | None:
         if stage == 2:  # Tela logs the plan before emitting SAMPLE_START.
+            self.sample_starts += 1
+            self.pass_no = min(2, self.sample_starts)
             self.steps = steps or self.steps
             try:
                 with self.log_path.open(encoding="utf-8", errors="replace") as log:
@@ -251,6 +254,16 @@ def generation_options(job):
     # `lora=none` clears any inherited stack, so it must sit immediately before the real entries.
     options.append("lora=none")
     options.extend(f"lora={spec}" for spec in job["loras"])
+    # A two-pass job: the engine upscales pass 1's latent itself and samples it again in the same
+    # session. An unconnected upscaling stack sends nothing, which the engine reads as "pass 1's LoRAs".
+    upscaling = job.get("upscaling")
+    if upscaling:
+        options.append(f"upscaling-size={upscaling['width']}x{upscaling['height']}")
+        options.append(f"upscaling-knots={upscaling['knots']}")
+        options.append(f"upscaling-cfg={upscaling['cfg']:g}")
+        if upscaling.get("loras") is not None:
+            options.append("upscaling-lora=none")
+            options.extend(f"upscaling-lora={spec}" for spec in upscaling["loras"])
     return options
 
 
@@ -293,7 +306,7 @@ def host_memory():
     """Return (total, available) bytes, reading MemAvailable — never MemFree.
 
     On a unified-memory box the mmap'd safetensors weights sit in reclaimable page cache, so
-    MemFree stays small (measured 9.6 GB against 96.9 GB genuinely available) and reading it as
+    MemFree stays small while most of that memory is genuinely available, and reading it as
     headroom makes every budget decision wrong.
     """
     total = available = 0
@@ -319,157 +332,157 @@ def render(job, output):
           f"size={job['width']}x{job['height']} budget={job['vram_budget']} "
           f"mem_available={available / 2**30:.1f}gb/{total / 2**30:.1f}gb", file=sys.stderr, flush=True)
     path = Path(job["library"])
-    if True:
-        library = c.CDLL(str(path))
-        bind(library)
-        options = generation_options(job)
-        # Log the exact option list handed to h3_open. Without this, a silently-ignored option
-        # (the engine only accepts its own key set; unknown keys go to the family) is invisible —
-        # a 4-step request showed up in tela.log as "schedule source=default steps=6".
-        print("[Tela-Spark] h3_open options:", flush=True)
-        for opt in options:
-            print(f"[Tela-Spark]   {opt}", flush=True)
-        options = [s.encode("utf-8") for s in options]
-        native_options = (c.c_char_p * len(options))(*options)
-        references = []
-        for image_path in job["references"]:
-            with Image.open(image_path) as image:
-                references.append(np.array(image.convert("RGB")))
-        pictures = (Picture * len(references))(*(
-            Picture(img.ctypes.data_as(RGB), img.shape[1], img.shape[0], 0.0)
-            for img in references
-        ))
-        inputs = INPUTS_CLASS(
-            prompt=job["prompt"].encode("utf-8"), width=job["width"], height=job["height"],
-            frames=job["frames"], seed=job["seed"], sheets=pictures, sheet_count=len(pictures),
-            cfg_scale=1.0,
-        )
-        # Every ref_video_N arrives as its own guide_N.npy. ABI 4 carries the whole list through
-        # guides/guide_count; the ABI 2 fields are filled from the first one so an older runtime
-        # still renders a single-video graph.
-        keepalive = []
-        entries = list(job.get("guides") or [])
-        if not entries and job.get("guide"):
-            # A saved graph from before ref_video_N existed sends the single legacy socket.
-            legacy = {"guide": job["guide"], "guide_fps": job["guide_fps"]}
-            if job.get("guide_sound"):
-                legacy["guide_sound"] = job["guide_sound"]
-                legacy["guide_sound_rate"] = job["guide_sound_rate"]
-            entries = [legacy]
-        if entries:
-            first = np.load(entries[0]["guide"], mmap_mode="r", allow_pickle=False)
-            keepalive.append(first)
-            inputs.guide = first.ctypes.data_as(RGB)
-            inputs.guide_frames, inputs.guide_height, inputs.guide_width = first.shape[:3]
-            inputs.guide_fps = entries[0]["guide_fps"]
-            if hasattr(inputs, "guides"):
-                videos = (Video * len(entries))()
-                for index, entry in enumerate(entries):
-                    rgb = first if index == 0 else np.load(entry["guide"], mmap_mode="r",
-                                                           allow_pickle=False)
-                    if index:
-                        keepalive.append(rgb)
-                    video = videos[index]
-                    video.rgb = rgb.ctypes.data_as(RGB)
-                    video.frames, video.height, video.width = rgb.shape[:3]
-                    video.fps = entry["guide_fps"]
-                    video.megapixels = 0.0
-                    if entry.get("guide_sound"):
-                        sound = np.load(entry["guide_sound"], mmap_mode="r", allow_pickle=False)
-                        keepalive.append(sound)
-                        video.audio = sound.ctypes.data_as(PCM)
-                        video.audio_samples, video.audio_channels = sound.shape
-                        video.audio_rate = entry["guide_sound_rate"]
-                inputs.guides = c.cast(videos, c.c_void_p)
-                inputs.guide_count = len(entries)
-                keepalive.append(videos)
-                paired = [index for index, entry in enumerate(entries) if entry.get("guide_sound")]
-                print(f"[Tela-Spark]   guides={len(entries)} "
-                      f"(guide_sound on {paired})", flush=True)
-        if job.get("sound"):
-            sound = np.load(job["sound"], mmap_mode="r", allow_pickle=False)
-            inputs.audio = sound.ctypes.data_as(PCM)
-            inputs.audio_samples, inputs.audio_channels = sound.shape
-            inputs.audio_rate = job["sound_rate"]
-        # ABI 5 carries the whole standalone-audio list through audios/audio_count. The legacy
-        # `audio` field above stays filled from the first clip so an ABI 2 or 4 runtime still
-        # renders; `hasattr` is what keeps this off the older layouts, whose struct has no tail.
-        sound_entries = list(job.get("sounds") or [])
-        if len(sound_entries) > 1 and not hasattr(inputs, "audios"):
-            print(f"[Tela-Spark]   WARNING: {len(sound_entries)} standalone audios supplied but "
-                  f"this runtime's ABI has no audios array; only the first is used", flush=True)
-        if sound_entries and hasattr(inputs, "audios"):
-            clips = (Audio * len(sound_entries))()
-            for index, entry in enumerate(sound_entries):
-                pcm = np.load(entry["sound"], mmap_mode="r", allow_pickle=False)
-                keepalive.append(pcm)
-                clip = clips[index]
-                clip.audio = pcm.ctypes.data_as(PCM)
-                clip.audio_samples, clip.audio_channels = pcm.shape
-                clip.audio_rate = entry["sound_rate"]
-            inputs.audios = c.cast(clips, c.c_void_p)
-            inputs.audio_count = len(sound_entries)
-            keepalive.append(clips)
-            print(f"[Tela-Spark]   standalone-audios={len(sound_entries)} "
-                  f"(ABI 5 audios array)", flush=True)
-        engine = library.h3_open(native_options, len(options))
-        if not engine:
-            raise RuntimeError(library.h3_error(None).decode("utf-8", errors="replace"))
-        callback_ref = None
-        progress_path = Path(job["progress_file"]) if job.get("progress_file") else None
-        if progress_path is not None:
-            fallback_steps = max(1, len(job.get("knots", "1,0").split(",")) - 1)
-            progress = RenderProgress(fallback_steps, Path(output).with_suffix(".log"))
-            last_pair = None
+    library = c.CDLL(str(path))
+    bind(library)
+    options = generation_options(job)
+    # Log the exact option list handed to h3_open. Without this, a silently-ignored option
+    # (the engine only accepts its own key set; unknown keys go to the family) is invisible —
+    # a 4-step request showed up in tela.log as "schedule source=default steps=6".
+    print("[Tela-Spark] h3_open options:", flush=True)
+    for opt in options:
+        print(f"[Tela-Spark]   {opt}", flush=True)
+    options = [s.encode("utf-8") for s in options]
+    native_options = (c.c_char_p * len(options))(*options)
+    references = []
+    for image_path in job["references"]:
+        with Image.open(image_path) as image:
+            references.append(np.array(image.convert("RGB")))
+    pictures = (Picture * len(references))(*(
+        Picture(img.ctypes.data_as(RGB), img.shape[1], img.shape[0], 0.0)
+        for img in references
+    ))
+    inputs = INPUTS_CLASS(
+        prompt=job["prompt"].encode("utf-8"), width=job["width"], height=job["height"],
+        frames=job["frames"], seed=job["seed"], sheets=pictures, sheet_count=len(pictures),
+        cfg_scale=1.0,
+    )
+    # Every ref_video_N arrives as its own guide_N.npy. ABI 4 carries the whole list through
+    # guides/guide_count; the ABI 2 fields are filled from the first one so an older runtime
+    # still renders a single-video graph.
+    keepalive = []
+    entries = list(job.get("guides") or [])
+    if not entries and job.get("guide"):
+        # A saved graph from before ref_video_N existed sends the single legacy socket.
+        legacy = {"guide": job["guide"], "guide_fps": job["guide_fps"]}
+        if job.get("guide_sound"):
+            legacy["guide_sound"] = job["guide_sound"]
+            legacy["guide_sound_rate"] = job["guide_sound_rate"]
+        entries = [legacy]
+    if entries:
+        first = np.load(entries[0]["guide"], mmap_mode="r", allow_pickle=False)
+        keepalive.append(first)
+        inputs.guide = first.ctypes.data_as(RGB)
+        inputs.guide_frames, inputs.guide_height, inputs.guide_width = first.shape[:3]
+        inputs.guide_fps = entries[0]["guide_fps"]
+        if hasattr(inputs, "guides"):
+            videos = (Video * len(entries))()
+            for index, entry in enumerate(entries):
+                rgb = first if index == 0 else np.load(entry["guide"], mmap_mode="r",
+                                                       allow_pickle=False)
+                if index:
+                    keepalive.append(rgb)
+                video = videos[index]
+                video.rgb = rgb.ctypes.data_as(RGB)
+                video.frames, video.height, video.width = rgb.shape[:3]
+                video.fps = entry["guide_fps"]
+                video.megapixels = 0.0
+                if entry.get("guide_sound"):
+                    sound = np.load(entry["guide_sound"], mmap_mode="r", allow_pickle=False)
+                    keepalive.append(sound)
+                    video.audio = sound.ctypes.data_as(PCM)
+                    video.audio_samples, video.audio_channels = sound.shape
+                    video.audio_rate = entry["guide_sound_rate"]
+            inputs.guides = c.cast(videos, c.c_void_p)
+            inputs.guide_count = len(entries)
+            keepalive.append(videos)
+            paired = [index for index, entry in enumerate(entries) if entry.get("guide_sound")]
+            print(f"[Tela-Spark]   guides={len(entries)} "
+                  f"(guide_sound on {paired})", flush=True)
+    if job.get("sound"):
+        sound = np.load(job["sound"], mmap_mode="r", allow_pickle=False)
+        inputs.audio = sound.ctypes.data_as(PCM)
+        inputs.audio_samples, inputs.audio_channels = sound.shape
+        inputs.audio_rate = job["sound_rate"]
+    # ABI 5 carries the whole standalone-audio list through audios/audio_count. The legacy
+    # `audio` field above stays filled from the first clip so an ABI 2 or 4 runtime still
+    # renders; `hasattr` is what keeps this off the older layouts, whose struct has no tail.
+    sound_entries = list(job.get("sounds") or [])
+    if len(sound_entries) > 1 and not hasattr(inputs, "audios"):
+        print(f"[Tela-Spark]   WARNING: {len(sound_entries)} standalone audios supplied but "
+              f"this runtime's ABI has no audios array; only the first is used", flush=True)
+    if sound_entries and hasattr(inputs, "audios"):
+        clips = (Audio * len(sound_entries))()
+        for index, entry in enumerate(sound_entries):
+            pcm = np.load(entry["sound"], mmap_mode="r", allow_pickle=False)
+            keepalive.append(pcm)
+            clip = clips[index]
+            clip.audio = pcm.ctypes.data_as(PCM)
+            clip.audio_samples, clip.audio_channels = pcm.shape
+            clip.audio_rate = entry["sound_rate"]
+        inputs.audios = c.cast(clips, c.c_void_p)
+        inputs.audio_count = len(sound_entries)
+        keepalive.append(clips)
+        print(f"[Tela-Spark]   standalone-audios={len(sound_entries)} "
+              f"(ABI 5 audios array)", flush=True)
+    engine = library.h3_open(native_options, len(options))
+    if not engine:
+        raise RuntimeError(library.h3_error(None).decode("utf-8", errors="replace"))
+    callback_ref = None
+    progress_path = Path(job["progress_file"]) if job.get("progress_file") else None
+    if progress_path is not None:
+        fallback_steps = max(1, len(job.get("knots", "1,0").split(",")) - 1)
+        progress = RenderProgress(fallback_steps, Path(output).with_suffix(".log"))
+        last_pair = None
 
-            def _on_progress(_ctx, event_ptr):
-                nonlocal last_pair
-                if not event_ptr:
-                    return
-                ev = event_ptr.contents
-                pair = progress.update(ev.stage, ev.step, ev.steps, ev.block, ev.blocks)
-                if pair is None or pair == last_pair:
-                    return
-                last_pair = pair
-                value, total = pair
-                try:
-                    # The raw stage fields travel alongside value/max so the ComfyUI side can write
-                    # a per-step [INFO] line; value/max alone cannot say which step is running.
-                    progress_path.write_text(json.dumps({
-                        "value": value, "max": total,
-                        "stage": int(ev.stage), "step": int(ev.step), "steps": int(ev.steps),
-                        "block": int(ev.block), "blocks": int(ev.blocks),
-                    }), encoding="utf-8")
-                except OSError:
-                    pass
+        def _on_progress(_ctx, event_ptr):
+            nonlocal last_pair
+            if not event_ptr:
+                return
+            ev = event_ptr.contents
+            pair = progress.update(ev.stage, ev.step, ev.steps, ev.block, ev.blocks)
+            if pair is None or pair == last_pair:
+                return
+            last_pair = pair
+            value, total = pair
+            try:
+                # The raw stage fields travel alongside value/max so the ComfyUI side can write
+                # a per-step [INFO] line; value/max alone cannot say which step is running.
+                progress_path.write_text(json.dumps({
+                    "value": value, "max": total,
+                    "stage": int(ev.stage), "step": int(ev.step), "steps": int(ev.steps),
+                    "block": int(ev.block), "blocks": int(ev.blocks),
+                    "pass": progress.pass_no,
+                }), encoding="utf-8")
+            except OSError:
+                pass
 
-            callback_ref = PROGRESS_FN(_on_progress)
-            library.h3_set_progress(engine, c.cast(callback_ref, c.c_void_p), None)
-        try:
-            result = Outputs()
-            if library.h3_render(engine, c.byref(inputs), c.byref(result)):
-                raise RuntimeError(library.h3_error(engine).decode("utf-8", errors="replace"))
-            shape = video_shape(result.width, result.height, result.frame_count, result.latent_floats)
-            silent_mode = job.get("audio_mode") == "none"
-            if not result.latent or not result.frames or (not silent_mode and (not result.audio or result.audio_samples < 1)):
-                raise RuntimeError("Tela produced an incomplete video latent, preview or audio.")
-            latent = np.ctypeslib.as_array(result.latent, shape=(result.latent_floats,)).reshape(shape)
-            if result.audio and result.audio_samples > 0:
-                audio = np.ctypeslib.as_array(result.audio, shape=(result.audio_samples * 2,)).reshape(-1, 2)
-                audio_rate = result.audio_rate
-            else:
-                steps = max(1, (result.frame_count * 5) // 3)
-                audio = np.zeros((steps * 800, 2), dtype=np.float32)
-                audio_rate = 32000
-            data = dict(latent=latent, audio=audio, audio_rate=audio_rate)
-            if job.get("preview", True):
-                frames_shape = (result.frame_count, result.height, result.width, 3)
-                data["frames"] = np.ctypeslib.as_array(result.frames, shape=(int(np.prod(frames_shape)),)).reshape(frames_shape)
-            np.savez(output, **data)
-        finally:
-            if callback_ref is not None:
-                library.h3_set_progress(engine, None, None)
-            library.h3_close(engine)
+        callback_ref = PROGRESS_FN(_on_progress)
+        library.h3_set_progress(engine, c.cast(callback_ref, c.c_void_p), None)
+    try:
+        result = Outputs()
+        if library.h3_render(engine, c.byref(inputs), c.byref(result)):
+            raise RuntimeError(library.h3_error(engine).decode("utf-8", errors="replace"))
+        shape = video_shape(result.width, result.height, result.frame_count, result.latent_floats)
+        silent_mode = job.get("audio_mode") == "none"
+        if not result.latent or not result.frames or (not silent_mode and (not result.audio or result.audio_samples < 1)):
+            raise RuntimeError("Tela produced an incomplete video latent, preview or audio.")
+        latent = np.ctypeslib.as_array(result.latent, shape=(result.latent_floats,)).reshape(shape)
+        if result.audio and result.audio_samples > 0:
+            audio = np.ctypeslib.as_array(result.audio, shape=(result.audio_samples * 2,)).reshape(-1, 2)
+            audio_rate = result.audio_rate
+        else:
+            steps = max(1, round(result.frame_count / 24 * 40))
+            audio = np.zeros((steps * 800, 2), dtype=np.float32)
+            audio_rate = 32000
+        data = dict(latent=latent, audio=audio, audio_rate=audio_rate)
+        if job.get("preview", True):
+            frames_shape = (result.frame_count, result.height, result.width, 3)
+            data["frames"] = np.ctypeslib.as_array(result.frames, shape=(int(np.prod(frames_shape)),)).reshape(frames_shape)
+        np.savez(output, **data)
+    finally:
+        if callback_ref is not None:
+            library.h3_set_progress(engine, None, None)
+        library.h3_close(engine)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ hands it decoded tensors, and returns the resulting latent, audio and frames int
 
 Two things make it more than a thin wrapper:
 
-- **It builds the engine for you.** Up to the date of the repo is built, Tela publishes no aarch64 release, so on DGX Spark there is no supported runtime
+- **It builds the engine for you.** As of this writing, Tela publishes no aarch64 release, so on DGX Spark there is no supported runtime
   to download. `install.py` clones the pinned tag, applies the engine patch, builds, and verifies
   the result.
 - **It carries an engine patch.** Stock Tela v0.5.1 cannot load the turbo *fusion* LoRA, cannot
@@ -43,8 +43,8 @@ Two things make it more than a thin wrapper:
 | **Machine** | Linux **aarch64** with an NVIDIA GPU. On any other platform the installer does nothing and says so — use a runtime you already have. |
 | **Build tools** | `git`, **CMake 3.28 or newer** (upstream's `native/CMakeLists.txt` requires it), the CUDA toolkit (`nvcc`), and Ninja or make. |
 | **Runtime tools** | `ffmpeg` and `ffprobe` on the ComfyUI process's `PATH` — MC: Build mask writes its mask as an mp4. |
-| **ComfyUI** | Recent enough to ship `comfy_extras/nodes_minimax_h3.py` and `comfy_extras/nodes_resolution.py`. The bundled examples use `Empty MiniMax H3 AV Latent` and `Resolution Selector`; nothing else outside this pack. |
-| **Python** | 3.10 or newer. The pack adds no packages — `requirements.txt` is empty on purpose. Run the installer with the interpreter that runs ComfyUI. |
+| **ComfyUI** | Recent enough to ship `comfy_extras/nodes_minimax_h3.py` and `comfy_extras/nodes_resolution.py`. The bundled examples use `Empty MiniMax H3 AV Latent`, and only the FL2VA one uses ComfyUI's `Resolution Selector`; nothing else outside this pack. |
+| **Python** | 3.10 or newer. The pack adds no packages — `requirements.txt` lists no packages on purpose. Run the installer with the interpreter that runs ComfyUI. |
 | **Disk** | About 2.1 GB for the source tree and its build directory (2.0 GB of that is `tela/build`), plus ~100 MB for the installed runtime. |
 
 ---
@@ -138,12 +138,15 @@ name exactly these files:
 | Text encoder (Ref2VA example) | `text_encoders` | `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` | 15.69 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors) |
 | Text encoder (FL2VA example) | `text_encoders` | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | 27.14 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) |
 | Video VAE | `vae` | `minimax_h3_video_vae_int8_convrot.safetensors` | ~2.7 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) |
+| Video VAE (FP16, for ComfyUI decode/input-latent refine) | `vae` | `minimax_h3_video_vae_fp16.safetensors` | — | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors) |
 | Audio VAE | `vae` | `minimax_h3_audio_vae_fp32.safetensors` | 0.58 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors) |
 | LoRA (Ref2VA example) | `loras` | `minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors` | 5.22 GB | [lightx2v/Minimax-H3-Turbo-Fusion](https://huggingface.co/lightx2v/Minimax-H3-Turbo-Fusion/resolve/main/pruned/minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors) |
 | LoRA (FL2VA example) | `loras` | `minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors` | 1.96 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors) |
 
 `install.py --check` reads the two example workflows and names whichever of these are missing from
-ComfyUI's default model folders.
+ComfyUI's default model folders. Input-latent refinement on the ComfyUI side needs the FP16 video
+VAE: `sampler_node.load_vae` raises if ComfyUI cannot load the selected VAE directly, which is the
+case for the int8 video VAE.
 
 lightx2v publishes **no FL2VA fusion LoRA** — their Turbo-Fusion repository is Ref2V-only. For FL2V
 the few-step weights are the turbo LoRAs, and the 4-step v1.0 above is the one ComfyUI's own docs
@@ -158,9 +161,10 @@ strip them — a partial LoRA loads, renders, and is subtly wrong.
 
 | Node | ID | Purpose |
 |---|---|---|
-| **Tela-Spark Ref2VA Sampler** | `TelaSparkRef2VASampler` | Reference-to-video: reference images, guide videos, the guide's soundtrack, up to three reference audio clips. |
+| **Tela-Spark Ref2VA Sampler** | `TelaSparkRef2VASampler` | Reference-to-video: reference images, guide videos, the guide's soundtrack, up to four reference audio clips. |
 | **Tela-Spark FL2VA Sampler** | `TelaSparkFL2VASampler` | First/last-frame-to-video, and refinement of a populated latent. |
 | **Tela-Spark Add LoRA** | `TelaSparkAddLoRA` | Appends one LoRA to a stack. Chain several. |
+| **Tela-Spark Resolution** | `TelaSparkResolution` | Picks one of five 768P or 2K presets, including `1:1 (768P) - 768 x 768`. Outputs `width`/`height` for pass 1 and `upscaling`, `upscaling_width`, `upscaling_height` for the sampler. |
 | **Tela-Spark Check Runtime** | `TelaSparkCheckRuntime` | Confirms the runtime starts and CUDA initialises. Run this first. |
 | **MC: Build canvas latent** | `TelaSparkMotionContextCanvasLatent` | Carries the previous clip's latent into the pin window of the next render. |
 | **MC: Build mask** | `TelaSparkMotionContextMask` | The mask that says which frames are pinned. |
@@ -178,14 +182,23 @@ The sampler takes no width, height or frame count. Geometry comes from an
 
 - `start_from = empty latent` generates.
 - `start_from = input latent` refines a latent that already holds samples.
+- `upscaling` on (empty latent only) runs the second pass in the same engine session: the engine
+  upscales this pass's latent to `upscaling_width` x `upscaling_height`, samples `upscaling_steps` with
+  `upscaling_denoise` and `upscaling_cfg`, and decodes the video once at the end. Wire the
+  **Tela-Spark Resolution** node's `width` and `height` into the Empty MiniMax H3 AV Latent (pass 1
+  stays at 768P), and its `upscaling`, `upscaling_width` and `upscaling_height` into the sampler's
+  `upscaling`, `upscaling_width` and `upscaling_height`; the LatentUpscale bridge and the second
+  sampler are then no longer needed. A 768P preset gives `upscaling` off, so it still renders one pass.
 
-H3 wants dimensions that are a multiple of **32** and a frame count of **`17 × n + 5`** — 22, 39,
-56, 73, 124 … The engine refuses anything else. The bundled examples derive the frame count from a
+H3 wants dimensions that are a multiple of **32** and a frame count of **`17 × n + 5`** — 5, 22, 39,
+56, 73, 90, 107, 124 … The engine refuses anything else. The bundled examples derive the frame count from a
 duration in seconds:
 
 ```
 Duration (s) ──▶ ComfyMathExpression ──▶ Empty MiniMax H3 AV Latent . length
-ResolutionSelector ──▶ width / height
+ResolutionSelector ──▶ width / height                              (FL2VA example)
+Tela-Spark Resolution ──▶ width / height                          (Ref2VA example, pass 1 at 768P)
+                    └─────▶ upscaling, upscaling_width, upscaling_height   (2K preset: pass 2)
 ```
 
 with `max(5, round(a*24)) + (5 - (max(5, round(a*24)) % 17)) % 17`, so 5 s becomes 124 frames.
@@ -210,6 +223,8 @@ carries no language and produces the wrong delivery.
 | `ref_video_0` … `ref_video_3` | Four guide videos, or an image batch at 24 fps. |
 | `ref_video_audio_0` … `ref_video_audio_3` | Soundtrack of the **same-numbered** reference video. Leave empty to use the track that video carries itself. |
 | `ref_audio_0` … `ref_audio_3` | Four standalone reference audios — the voice to imitate. |
+| `source_audio` | Force this soundtrack onto the output instead of generating one. Ignored with `input latent`. |
+| `refmod` | One reference modifier, as a bare name or a path, optionally `:strength[:copies]` (`strength` 0..1, `copies` 1..10). A single `none` or `off` clears it. |
 
 The socket layout and the label semantics follow ComfyUI's own `MiniMaxH3ReferenceToVideo`, which
 pairs a soundtrack to a video by index:
@@ -226,17 +241,15 @@ audio only.
 
 The sockets are ordered `ref_image_`, then `ref_audio_`, then `ref_video_`, then
 `ref_video_audio_`. ComfyUI's own node puts the standalone audios last; the pairing rule is the
-same either way, only the canvas order differs. `scripts/resync_workflows.py` rebuilds both
-samplers' input lists from the schema and carries links across by name, so reordering never
-mis-wires a saved workflow. It also drops widgets the samplers no longer have (`spark_tau` was
-removed on 25 Dec 2026) from the saved values. Run it with ComfyUI's Python and reload the
-workflow:
+same either way, only the canvas order differs. `scripts/resync_workflows.py` rebuilds every
+Tela-Spark node's input list from the schema and carries links across by name, so reordering
+never mis-wires a saved workflow. It also drops widgets a node no longer has (`spark_tau` from
+the samplers, `video_path`/`fill`/`gain` from the canvas node) from the saved values. Run it with
+ComfyUI's Python and reload the workflow:
 
 ```bash
 python scripts/resync_workflows.py path/to/workflow.json
 ```
-| `source_audio` | Force this soundtrack onto the output instead of generating one. Ignored with `input latent`. |
-| `refmod` | Reference modifier, one per line, each `name|path[:strength[:copies]]`. Lines accumulate in order; a single `none` or `off` clears them. |
 
 Pictures are numbered from `<Picture 1>` in socket order, the guide is `<Video 1>`, and a reference
 clip is `<Audio 1>`. With `source_audio` set, the output's sound *is* that file, byte for byte —
@@ -266,7 +279,7 @@ knobs, so these are the closest equivalents.
 render dense.
 
 `fp4` attention is the default on Blackwell (sm_120/121; pick `fp8` or `int8` on older GPUs). It
-was measured on a GB10 with the 4-step CROWN LoRA: 1.11× faster end to end than `fp8` and as sharp.
+was measured on a GB10 with the 4-step turbo fusion LoRA: 1.11× faster end to end than `fp8` and as sharp.
 The `minimax-h3-ref2va-nvfp4` DiT was faster too but softened edges, so the bf16 DiT stays the
 recommendation. Workflows saved before this change carry an explicit `fp8`; set both widgets to
 `fp4` to get it.
@@ -350,11 +363,12 @@ absent) and trim pass through untouched, so the workflow collapses to a plain re
 
 - [TooT-Tela-Spark-Ref2VA](example_workflow/TooT-Tela-Spark-Ref2VA.json) — reference-to-video: the
   reference picture and a voice reference, one spoken line, the 4-step turbo fusion LoRA, and a
-  motion-context column wired for latent carry.
+  motion-context column wired for latent carry. Its **Tela-Spark Resolution** node is set to the 2K
+  preset: pass 1 samples at 1344×768 and the engine upscales to 1920×1088 in the same session.
 - [TooT-Tela-Spark-FL2VA](example_workflow/TooT-Tela-Spark-FL2VA.json) — first/last-frame: a start
   frame and an end frame, the same spoken line, the 4-step turbo LoRA.
 
-Both are 90 frames (3.75 s) at 2 MP and run fp4 attention; on a GPU without Blackwell, set
+Both are 90 frames (3.75 s) at 16:9 2 MP and run fp4 attention; on a GPU without Blackwell, set
 `attention` and `sparse_attention` to `fp8` or `int8`. Red nodes are where you supply your own
 content or settings; the green node is the Tela sampler. `Motion Context` is **off** by default, so
 they render as plain clips until you turn it on and point `latent_path` at a previous run.
@@ -363,9 +377,11 @@ The inputs ship with the pack, so the examples run on a fresh clone with nothing
 
 | File | Used by | What it is |
 |---|---|---|
-| `example_workflow/reference_image.png` | Ref2VA + FL2VA | the character, wardrobe and set — Ref2VA's reference **and** FL2VA's opening frame, 1920×1088 — 16:9 rounded up to a multiple of 32 |
+| `example_workflow/reference_image.png` | Ref2VA + FL2VA | the character, wardrobe and set — Ref2VA's reference **and** FL2VA's opening frame, 1280×720 — 16:9 |
 | `example_workflow/reference_last_frame.png` | FL2VA | the closing frame — the same picture with one pose change |
 | `assets/example_voice.wav` | Ref2VA | a three-second synthetic voice reference |
+
+The two pictures and the voice clip ship with this repository under its MIT licence.
 
 ComfyUI's loaders read from its `input` folder, so copy them there first:
 
@@ -395,9 +411,10 @@ milliseconds. Change the seed when you want a real run.
 
 ## What the engine patch adds
 
-`tela-spark-patch/engine-abi5-adaln-full.patch` — 22 files, +564 / −38 against v0.5.1.
-[`tela-spark-patch/ENGINE_PATCHES.md`](tela-spark-patch/ENGINE_PATCHES.md) has the root cause, the
-arithmetic and the dead ends for each.
+`tela-spark-patch/engine-abi5-adaln-full.patch` against v0.5.1. Run
+`git apply --numstat tela-spark-patch/engine-abi5-adaln-full.patch` for its current file and line
+counts. [`tela-spark-patch/ENGINE_PATCHES.md`](tela-spark-patch/ENGINE_PATCHES.md) has the root
+cause, the arithmetic and the dead ends for each.
 
 | # | Change | What it buys you |
 |---|---|---|
@@ -406,8 +423,9 @@ arithmetic and the dead ends for each.
 | 3 | LoRA-aware staging-buffer sizing | Sizing accounts for the tensors a LoRA adds, so `unmapped block exceeds single-block staging buffer` cannot appear under memory pressure. |
 | 4 | dtype conversion for the adaln weight | F16 adaln weights convert to the bf16 the loader wants; without it a LoRA-less FL2VA render is pure noise, silently, because both dtypes are two bytes per element. |
 | 5 | `--canvas-latent`, `--canvas-strength` | Pin the previous render's latent and skip the VAE round trip. |
-| 6 | Spark's row ceiling raised to 524,288 rows | The reblock runs at sizes it used to refuse; a 209-frame 1080p remake (252,960 rows) now renders with Spark, at 1711 s of DiT against about 3040 s dense on this GB10. |
+| 6 | Spark's row ceiling raised to 524,288 rows | The reblock runs at sizes it used to refuse; a 209-frame 1080p remake (252,960 rows) now renders with Spark, at 1711 s of DiT against about 3040 s dense on a GB10. |
 | 7 | adaln width read from the checkpoint header | A LoRA trained against either adaln layout resolves. |
+| 8 | Two-pass upscaling in one engine session: options `upscaling-size`, `upscaling-knots`, `upscaling-lora`, `upscaling-cfg`; the samplers' `upscaling*` inputs; `[Pass 1]`/`[Pass 2]` log labels | Pass 2 upscales pass 1's latent and samples it in the same session, decoding once. |
 
 To build the engine without ComfyUI, use [`tela-spark-patch/build.sh`](tela-spark-patch/build.sh).
 It takes the same `TELA_CUDA_ARCH` variable as `install.py`.
@@ -458,15 +476,20 @@ This pack lives at **[github.com/ottocheng/Tela-Spark](https://github.com/ottoch
 
 If you use its source code somewhere else — the nodes, the installer, the engine patch or the
 bundled workflows — please acknowledge where it came from and link back to that repository.
-The MIT licence below permits any use, commercial included, so this is a request for credit
-rather than a condition of use.
+The MIT licence below covers everything except the engine patch and permits any use, commercial
+included, so this is a request for credit rather than a condition of use.
 
 ---
 
 ## Licence
 
-This pack — the nodes, the installer, the tests **and the engine patch** — is MIT
+This pack — the nodes, the installer, the tests, the bundled workflows and the sample pictures and
+voice clip — is MIT
 ([`LICENSE`](LICENSE)). Free for any kind of use, commercial included.
+
+The engine patch is the exception. It modifies Tela and quotes its source, so it is covered by
+Tela's licence, which for `v0.5.1` allows non-commercial use only; see
+[`tela-spark-patch/NOTICE.md`](tela-spark-patch/NOTICE.md).
 
 **Tela itself is not.** Tela is © Sfumato AI and ships under its own licence, and applying the
 patch produces a modified Tela that stays under Tela's licence. Read the upstream `LICENSE` at

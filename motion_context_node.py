@@ -14,14 +14,15 @@ writes the tail of the sampler's decoded frames, Load reads it back for `ref_vid
 
 from pathlib import Path
 
+import comfy.utils
 import folder_paths
-import shutil
 import subprocess
+import tempfile
 import torch
 from comfy_api.latest import io
-from safetensors.torch import load_file, save_file
+from safetensors.torch import save_file
 
-from .backend import H3_FPS, MIN_GUIDE_FRAMES
+from .backend import H3_FPS
 
 # The tail length MiniMax's Motion Context opens on: 22 frames is the longest window that is a
 # whole number of latent steps without spending seconds of the render on frames you discard.
@@ -38,9 +39,18 @@ def _check_h3_frames(frames: int, what: str) -> int:
     return count
 
 
+def _latent_starts(frames: int):
+    starts, at = [], 0
+    while at < frames:
+        starts.append(at)
+        for f in range(at + 1, min(at + 17, frames), 4):
+            starts.append(f)
+        at += 17
+    return starts
+
+
 def _write_mp4(path: Path, frames) -> None:
     """Encode an NHWC uint8 array to an mp4 the engine's read_clip can open."""
-    import subprocess
 
     count, height, width, _ = frames.shape
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +95,9 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
                                          "and its motion winds down, which stiffens the motion after "
                                          "the join; 17 frames is one whole latent cycle, so the "
                                          "arithmetic stays exact."),
+                io.Latent.Input("target", optional=True,
+                                tooltip="This clip's empty latent. When connected, a saved latent of "
+                                        "another size is fitted to it."),
             ],
             outputs=[
                 io.String.Output("canvas_latent_path", display_name="canvas_latent_path",
@@ -93,7 +106,7 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, latent_path, frames, tail_frames, enabled=True, geiru_drop=False):
+    def execute(cls, latent_path, frames, tail_frames, enabled=True, geiru_drop=False, target=None):
         if not enabled:
             return io.NodeOutput("")
         full = _check_h3_frames(frames, "The canvas length")
@@ -102,16 +115,27 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
             raise ValueError(
                 f"tail_frames ({keep}) must be below frames ({full}); nothing would be sampled."
             )
-        source = Path(str(latent_path or "").strip())
-        if not source.is_absolute():
-            for root in (Path(folder_paths.get_output_directory()),
-                         Path(folder_paths.get_input_directory()),
-                         Path(folder_paths.get_temp_directory())):
-                candidate = root / source
-                if candidate.is_file():
-                    source = candidate
-                    break
-        if not source.is_file():
+        raw_path = str(latent_path or "").strip()
+        given = Path(raw_path)
+        roots = (Path(folder_paths.get_output_directory()),
+                 Path(folder_paths.get_input_directory()),
+                 Path(folder_paths.get_temp_directory()))
+        candidates = (given,) if given.is_absolute() else tuple(root / given for root in roots)
+        source = None
+        contained = False
+        for candidate in candidates:
+            if not any(folder_paths.is_within_directory(str(root), str(candidate)) for root in roots):
+                continue
+            contained = True
+            if candidate.is_file():
+                source = candidate.resolve()
+                break
+        if source is None:
+            if not contained:
+                raise ValueError(
+                    f"Motion context: latent_path {raw_path!r} must be inside ComfyUI's output, "
+                    f"input or temp directory."
+                )
             raise FileNotFoundError(
                 f"Motion context: no latent at {str(latent_path)!r}. Point latent_path at the file "
                 f"MC: Save clip latent wrote on the previous run, or turn enabled off to render a "
@@ -123,20 +147,21 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
         prev = _load(str(source))["latent"]
         if prev.dim() != 4:
             raise ValueError(f"Expected a [c, t, h, w] latent, got {tuple(prev.shape)}.")
+        if prev.shape[0] != 24:
+            raise ValueError(f"Expected a 24-channel H3 latent, got {prev.shape[0]} channels.")
+        prev_rows = prev.shape[1]
+        if prev_rows < 2 or (prev_rows - 2) % 5:
+            raise ValueError(f"Expected an H3 latent with 5 * n + 2 temporal rows, got {prev_rows}.")
+        prev_frames = (prev_rows - 2) // 5 * 17 + 5
         # Same grouping the engine uses: a 17-frame clip advances 5 latent rows, plus the
         # leading row for frame 0. Rows whose start frame is below the pin window are pinned.
-        starts, at = [], 0
-        while at < full:
-            starts.append(at)
-            for f in range(at + 1, min(at + 17, full), 4):
-                starts.append(f)
-            at += 17
+        starts = _latent_starts(full)
         pinned = [i for i, start in enumerate(starts) if start < keep]
         if not pinned:
             raise ValueError(f"tail_frames ({keep}) pins no latent rows of {full} frames.")
         count = len(pinned)
-        if prev.shape[1] < count:
-            raise ValueError(f"The previous latent has {prev.shape[1]} rows, "
+        if prev_rows < count:
+            raise ValueError(f"The previous latent has {prev_rows} rows, "
                              f"fewer than the {count} the pin window needs.")
 
         # The non-carried rows are the EMPTY latent — zeros — not the previous clip's average.
@@ -144,25 +169,37 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
         # the rest as the empty latent the sampler would have started from. Filling with a mean
         # instead puts real content in rows the model is meant to generate from scratch, which
         # is why the carried head came out matching neither the tail nor the head.
-        canvas_latent = torch.zeros_like(prev)
+        latent_rows = 2 if full <= 5 else (full - 5) // 17 * 5 + 2
+        height, width = prev.shape[2], prev.shape[3]
+        if target is not None:
+            target_samples = target["samples"]
+            if target_samples.dim() == 5:
+                target_samples = target_samples[0]
+            _, latent_rows, height, width = target_samples.shape
+        canvas_latent = torch.zeros((24, latent_rows, height, width),
+                                    dtype=prev.dtype, device=prev.device)
         # Geiru drop: H3's last frames come out degraded and the motion winds down the way the
         # model was trained to finish a clip, which stiffens the motion after the join. Dropping
         # the previous clip's last 17 frames (one whole latent cycle, so the arithmetic stays
         # exact) and carrying the frames just before them makes those frames again.
         offset = 0
         if geiru_drop:
-            dropped = [i for i, start in enumerate(starts) if start >= full - 17]
-            offset = len(dropped)
-        source_end = prev.shape[1] - offset
+            prev_starts = _latent_starts(prev_frames)
+            offset = sum(1 for start in prev_starts if start >= prev_frames - 17)
+        source_end = prev_rows - offset
         if source_end - count < 0:
-            raise ValueError(f"The previous latent has {prev.shape[1]} rows; "
+            raise ValueError(f"The previous latent has {prev_rows} rows; "
                              f"{count} carried + {offset} dropped does not fit.")
         tail_rows = prev[:, source_end - count: source_end]
+        if height != prev.shape[2] or width != prev.shape[3]:
+            tail_rows = comfy.utils.bislerp(
+                tail_rows.permute(1, 0, 2, 3), width, height).permute(1, 0, 2, 3)
         for slot, row in enumerate(pinned):
             canvas_latent[:, row] = tail_rows[:, slot]
 
-        path = Path(folder_paths.get_temp_directory()) / "tela-spark-mc" / "canvas_latent.safetensors"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        root = Path(folder_paths.get_temp_directory()) / "tela-spark-mc"
+        root.mkdir(parents=True, exist_ok=True)
+        path = Path(tempfile.mkdtemp(dir=root)) / "canvas_latent.safetensors"
         _save({"latent": canvas_latent.contiguous().to(torch.float32)}, str(path),
               metadata={"format": _FORMAT})
         return io.NodeOutput(str(path))
@@ -210,7 +247,9 @@ class TelaMotionContextMask(io.ComfyNode):
         # The engine turns luma into the mask: 0 pins a row, 1 lets the sampler noise it.
         mask = np.zeros((full, 8, 8, 3), np.uint8)
         mask[pin:] = 255
-        path = Path(folder_paths.get_temp_directory()) / "tela-spark-mc" / "mask.mp4"
+        root = Path(folder_paths.get_temp_directory()) / "tela-spark-mc"
+        root.mkdir(parents=True, exist_ok=True)
+        path = Path(tempfile.mkdtemp(dir=root)) / "mask.mp4"
         _write_mp4(path, mask)
         return io.NodeOutput(str(path))
 

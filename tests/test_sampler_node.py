@@ -21,6 +21,42 @@ refine_node = load_plugin_module("refine_node")
 
 
 class SamplerNodeTest(unittest.TestCase):
+    def test_latent_job_asks_for_a_label_per_pass_only_when_it_upscales(self):
+        """An upscaling job runs both passes in one worker process, so one string cannot name the
+        pass: it asks the backend for a label per pass. A one-pass job keeps its single label."""
+        labels = []
+
+        def fake_latent_process(_cmd, output, *_args, **kwargs):
+            labels.append(kwargs["pass_label"])
+            output.with_suffix(".log").write_text("stages sample_ms=12.3\n", encoding="utf-8")
+            np.savez(
+                output,
+                latent=np.zeros((24, 12, 32, 20), dtype=np.float32),
+                audio=np.zeros((52000, 2), dtype=np.float32),
+                audio_rate=np.int64(32000),
+                frames=np.zeros((39, 512, 320, 3), dtype=np.uint8),
+            )
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            fake_exe = root / "runtime" / "bin" / "tela"
+            fake_exe.parent.mkdir(parents=True)
+            fake_exe.write_bytes(b"exe")
+            (fake_exe.parent.parent / "lib").mkdir()
+            (fake_exe.parent.parent / "lib" / "libh3.so").write_bytes(b"library")
+            tok = root / "runtime" / "assets" / "qwen2-tokenizer"
+            tok.mkdir(parents=True)
+            (tok / "vocab.json").write_text("{}", encoding="utf-8")
+            with patch.object(latent_node, "find_executable", return_value=fake_exe), \
+                 patch.object(latent_node.folder_paths, "get_temp_directory", return_value=str(root / "temp")), \
+                 patch.object(latent_node.folder_paths, "get_full_path_or_raise", return_value=str(fake_exe)), \
+                 patch.object(latent_node, "resolve_weight", return_value=fake_exe), \
+                 patch.object(latent_node, "run_output_process", side_effect=fake_latent_process):
+                for upscaling in (None, dict(width=640, height=1024, knots="0.9,0", cfg=1.0, shift=12.0, loras=None)):
+                    latent_node.generate_latent("ckpt.safetensors", "prompt", (320, 512, 39), 1, "auto", "euler", "1,0",
+                                                (), [], None, None, upscaling=upscaling)
+        self.assertEqual(labels, ["[Pass 1]", ("[Pass 1]", "[Pass 2]")])
+
     def test_advanced_widgets_are_optional_and_keep_their_order(self):
         for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
             with self.subTest(node=node.__name__):
@@ -112,7 +148,7 @@ class SamplerNodeTest(unittest.TestCase):
                     self.assertEqual(positional[index], named[name], f"widget {index} ({name})")
 
     def test_attention_defaults_to_fp4(self):
-        # A/B on a GB10 (4-step CROWN LoRA, 124 frames): fp4 attention was 1.11x faster end to end
+        # A/B on a GB10 (4-step turbo fusion LoRA, 124 frames): fp4 attention was 1.11x faster end to end
         # than fp8 and as sharp; the NVFP4 DiT was faster too but softened edges, so the bf16 DiT
         # stays. fp4 needs Blackwell (sm_120/121).
         for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
@@ -144,21 +180,9 @@ class SamplerNodeTest(unittest.TestCase):
         first = ids.index("ref_audio_0")
         self.assertEqual(ids[first:first + 4],
                          ["ref_audio_0", "ref_audio_1", "ref_audio_2", "ref_audio_3"])
-        # ref_audio_ comes BEFORE ref_video_, on Otto's instruction; ComfyUI's own node orders
-        # them the other way round.
+        # ref_audio_ comes BEFORE ref_video_; ComfyUI's own node orders them the other way round.
         self.assertEqual(ids[first - 1], "ref_image_5")
         self.assertEqual(ids[first + 4], "ref_video_0")
-
-        # collect_reference_audios keeps socket order and skips empty slots.
-        a, b, c = object(), object(), object()
-        self.assertEqual(nodes.collect_reference_audios(
-            {"ref_audio_0": a, "ref_audio_1": None, "ref_audio_2": b}), [a, b])
-        # ref_video_audio_N pairs with ref_video_N, as in ComfyUI's node
-        self.assertEqual(nodes.collect_reference_video_audios(
-            {"ref_video_audio_0": a, "ref_video_audio_2": b}), {0: a, 2: b})
-        self.assertEqual(nodes.collect_reference_audios(
-            {"ref_audio_2": c}), [c])
-        self.assertEqual(nodes.collect_reference_audios({}), [])
 
     def test_worker_fills_the_abi5_audios_array_and_warns_on_an_older_abi(self):
         """The empty-latent path must reach the engine, not just the refine path.
@@ -243,6 +267,118 @@ class SamplerNodeTest(unittest.TestCase):
             sampler_node.TelaFL2VASampler.execute(**inputs, force_single_pass=True)
             self.assertIs(gen_mock.call_args.kwargs["force_single_pass"], True)
 
+    def test_guide_soundtrack_override_is_the_standalone_audio_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            fake_exe = root / "runtime" / "bin" / "tela"
+            fake_exe.parent.mkdir(parents=True)
+            fake_exe.write_bytes(b"exe")
+            library = fake_exe.parent.parent / "lib" / "libh3.so"
+            library.parent.mkdir()
+            library.write_bytes(b"library")
+            tok = root / "runtime" / "assets" / "qwen2-tokenizer"
+            tok.mkdir(parents=True)
+            (tok / "vocab.json").write_text("{}", encoding="utf-8")
+            carried = {"waveform": torch.full((1, 1, 1600), 0.25), "sample_rate": 32000}
+            override = {"waveform": torch.full((1, 1, 2400), 0.75), "sample_rate": 32000}
+            components = types.SimpleNamespace(images=torch.zeros((6, 4, 4, 3)), frame_rate=24,
+                                               audio=carried)
+            video = types.SimpleNamespace(get_components=lambda: components)
+            saved = []
+
+            def fake_latent_process(cmd, output, *_args, **_kwargs):
+                job = json.loads(pathlib.Path(cmd[2]).read_text(encoding="utf-8"))
+                saved.append((np.load(job["sound"], allow_pickle=False),
+                              np.load(job["sounds"][0]["sound"], allow_pickle=False)))
+                output.with_suffix(".log").write_text("stages sample_ms=12.3\n", encoding="utf-8")
+                np.savez(
+                    output,
+                    latent=np.zeros((24, 12, 32, 20), dtype=np.float32),
+                    audio=np.zeros((52000, 2), dtype=np.float32),
+                    audio_rate=np.int64(32000),
+                    frames=np.zeros((39, 512, 320, 3), dtype=np.uint8),
+                )
+
+            with patch.object(latent_node, "find_executable", return_value=fake_exe), \
+                 patch.object(latent_node.folder_paths, "get_temp_directory", return_value=str(root / "temp")), \
+                 patch.object(latent_node.folder_paths, "get_full_path_or_raise", return_value=str(fake_exe)), \
+                 patch.object(latent_node, "resolve_weight", return_value=fake_exe), \
+                 patch.object(latent_node, "run_output_process", side_effect=fake_latent_process):
+                latent_node.generate_latent("ckpt.safetensors", "prompt", (320, 512, 39), 1, "auto", "euler",
+                                            "1,0", (), [], None, None, preview=False, guide_sounds={0: override},
+                                            reference_videos=[video])
+        for clip in saved[0]:
+            self.assertEqual(clip.shape, (2400, 1))
+            self.assertAlmostEqual(float(clip[0, 0]), 0.75)
+
+    def test_guide_soundtracks_pair_with_their_video_sockets_across_gaps(self):
+        empty = {"samples": torch.zeros((1, 24, 12, 32, 20))}
+        latent = {"samples": torch.ones((1, 24, 12, 32, 20))}
+        audio = {"waveform": torch.zeros((1, 2, 52000)), "sample_rate": 32000}
+        base = dict(samples=empty, start_from="empty latent", model_type="Ref2VA",
+                    checkpoint="ckpt.safetensors", prompt="hello", sampler="euler", steps=4,
+                    denoise=1.0, seed=66, vram_budget="auto", text_encoder="enc.safetensors",
+                    video_vae="video.safetensors", audio_vae="aud.safetensors")
+        v0, v1, v2 = object(), object(), object()
+        override = {"waveform": torch.ones((1, 2, 8000)), "sample_rate": 32000}
+
+        with patch.object(sampler_node, "generate_latent",
+                          return_value=(latent, audio, torch.zeros((39, 512, 320, 3)))) as gen:
+            # Only ref_video_1 is wired: it is the first video, so its override must be index 0.
+            sampler_node.sample_h3(**base, ref_video_1=v1, ref_video_audio_1=override)
+            self.assertEqual(gen.call_args.kwargs["reference_videos"], [v1])
+            self.assertEqual(gen.call_args.kwargs["guide_sounds"], {0: override})
+            gen.reset_mock()
+            # ref_video_2 is the second connected video, so its override must be index 1.
+            sampler_node.sample_h3(**base, ref_video_0=v0, ref_video_2=v2, ref_video_audio_2=override)
+            self.assertEqual(gen.call_args.kwargs["reference_videos"], [v0, v2])
+            self.assertEqual(gen.call_args.kwargs["guide_sounds"], {1: override})
+
+        with patch.object(sampler_node, "encode_conditions", return_value=([], Mock())) as encode, \
+             patch.object(sampler_node, "refine_latent", return_value=latent), \
+             patch.object(sampler_node, "sampler_outputs", return_value=latent):
+            sampler_node.sample_h3(**(base | dict(start_from="input latent")),
+                                   ref_video_1=v1, ref_video_audio_1=override)
+        self.assertEqual(encode.call_args.kwargs["guide_sounds"], {0: override})
+
+    def test_upscaling_inputs_forward_a_second_pass_to_the_engine(self):
+        """`upscaling` on the empty-latent branch hands the worker an upscaling job; off leaves it out."""
+        for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
+            ports = {port["id"]: port for port in node.define_schema().inputs}
+            self.assertEqual([ports[name]["default"] for name in (
+                "upscaling", "upscaling_width", "upscaling_height", "upscaling_steps", "upscaling_denoise",
+                "upscaling_cfg", "upscaling_shift")],
+                [False, 0, 0, 2, 0.5, 1.0, 12.0])
+            self.assertTrue(ports["upscaling_lora_stack"]["optional"])
+            self.assertNotIn("refine", ports)
+        empty_latent = {"samples": torch.zeros((1, 24, 12, 32, 20))}
+        latent = {"samples": torch.ones((1, 24, 12, 32, 20))}
+        audio = {"waveform": torch.zeros((1, 2, 52000)), "sample_rate": 32000}
+        inputs = dict(samples=empty_latent, start_from="empty latent", model_type="FL2VA",
+                      checkpoint="ckpt.safetensors", prompt="hello", sampler="euler", steps=4, denoise=1.0,
+                      seed=66, vram_budget="auto", text_encoder="enc.safetensors", video_vae="video.safetensors",
+                      audio_vae="aud.safetensors")
+        with patch.object(sampler_node, "generate_latent",
+                          return_value=(latent, audio, torch.zeros((39, 512, 320, 3)))) as gen_mock:
+            sampler_node.sample_h3(**inputs)
+            self.assertIsNone(gen_mock.call_args.kwargs["upscaling"], "upscaling off sends no second pass")
+            gen_mock.reset_mock()
+            sampler_node.sample_h3(**inputs, upscaling=True, upscaling_width=1920, upscaling_height=1088, upscaling_steps=2,
+                                   upscaling_denoise=0.5, upscaling_cfg=1.0, upscaling_shift=12.0)
+            job = gen_mock.call_args.kwargs["upscaling"]
+            self.assertEqual((job["width"], job["height"], job["cfg"], job["shift"]), (1920, 1088, 1.0, 12.0))
+            # The schedule is the second sampler's: 2 steps cut from the tail of a 2 / 0.5 schedule.
+            self.assertEqual(job["knots"], ",".join(format(s, ".8g") for s in sampler_node.simple_refine_sigmas(2, 0.5, 12.0).tolist()))
+            self.assertEqual(job["knots"].split(",")[-1], "0")
+            self.assertIsNone(job["loras"], "an unconnected upscaling stack keeps pass 1's LoRAs")
+            gen_mock.reset_mock()
+            sampler_node.sample_h3(
+                **inputs, upscaling=True, upscaling_width=1920, upscaling_height=1088,
+                upscaling_lora_stack=(types.SimpleNamespace(argument=lambda: "F:/x.safetensors:0.8:branch"),))
+            self.assertEqual(gen_mock.call_args.kwargs["upscaling"]["loras"], ["F:/x.safetensors:0.8:branch"])
+            with self.assertRaisesRegex(ValueError, "Upscaling needs Upscaling_Width and Upscaling_Height as positive multiples of 32"):
+                sampler_node.sample_h3(**inputs, upscaling=True, upscaling_width=1920, upscaling_height=1000)
+
     def test_input_latent_ignores_keep_audio_for_both_samplers(self):
         populated = {"samples": torch.ones((1, 24, 17, 20, 32))}
         keep_audio = {"waveform": torch.ones((1, 2, 90000)), "sample_rate": 32000}
@@ -305,6 +441,35 @@ class SamplerNodeTest(unittest.TestCase):
             )
         self.assertIsNone(encoder_refs[0]())
 
+    def test_input_latent_reuses_the_encoded_vae_for_decoding(self):
+        latent = {"samples": torch.ones((1, 24, 17, 20, 32))}
+        fake_vae = Mock()
+        fake_vae.throw_exception_if_invalid = Mock()
+        fake_vae.decode.return_value = torch.ones((56, 2, 2, 3))
+
+        def encode_conditions(*args, **kwargs):
+            sampler_node.load_vae("video.safetensors", "default", cache=kwargs["vae_cache"])
+            return [], Mock()
+
+        with (
+            patch.object(sampler_node, "encode_conditions", side_effect=encode_conditions),
+            patch.object(sampler_node, "refine_latent", return_value=latent),
+            patch.object(sampler_node, "resolve_weight", return_value=pathlib.Path("video.safetensors")),
+            patch.object(sampler_node.comfy.utils, "load_torch_file", return_value=({}, {}),
+                         create=True) as load_file,
+            patch.object(sampler_node.comfy.sd, "VAE", return_value=fake_vae, create=True),
+        ):
+            out = sampler_node.sample_h3(
+                samples=latent, start_from="input latent", model_type="FL2VA",
+                checkpoint="ckpt.safetensors", prompt="refine", sampler="euler",
+                steps=3, denoise=0.2, seed=77, vram_budget="auto",
+                text_encoder="enc.safetensors", video_vae="video.safetensors",
+                audio_vae="audio.safetensors",
+            )
+        load_file.assert_called_once()
+        fake_vae.decode.assert_called_once()
+        self.assertEqual(tuple(out.args[2].shape), (56, 2, 2, 3))
+
     def test_latent_and_refine_nodes_retain_logs_while_deleting_large_tensors(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
@@ -364,6 +529,56 @@ class SamplerNodeTest(unittest.TestCase):
             st_files = list(temp_dir.rglob("*.safetensors"))
             self.assertEqual(len(refine_logs), 1)
             self.assertEqual(st_files, [])
+
+
+class TestRefineForwardsAttentionAndSpark(unittest.TestCase):
+    """The refine (pass-2) command must carry the same attention/Spark plan as pass 1.
+
+    Regression: `attention`/`sparse_attention`/`qkv_chunk`/`spark*` are named parameters of
+    `sample_h3` and are NOT in ENGINE_PASSTHROUGH, so they never reached `refine_latent`, and
+    pass 2 silently ran dense attention.
+    """
+
+    def _refine_command(self, **kwargs):
+        captured = {}
+
+        def fake_process(command, output, *_a, **k):
+            captured["cmd"] = list(command)
+            captured["pass_label"] = k.get("pass_label")
+            output.write_bytes(b"safetensors")
+
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(refine_node, "find_executable", return_value=pathlib.Path("/fake/tela")), \
+             patch.object(refine_node.folder_paths, "get_temp_directory", return_value=td), \
+             patch.object(refine_node.folder_paths, "get_full_path_or_raise", return_value="/fake/ckpt.safetensors"), \
+             patch.object(refine_node, "build_request", return_value={}), \
+             patch.object(refine_node, "save_file", side_effect=lambda _d, p: pathlib.Path(p).write_bytes(b"req")), \
+             patch.object(refine_node, "run_output_process", side_effect=fake_process), \
+             patch.object(refine_node, "load_file", return_value={"video": torch.zeros((24, 12, 32, 20))}):
+            refine_node.refine_latent(
+                torch.zeros((1, 24, 12, 32, 20)), None, [], "ckpt.safetensors", (), "euler",
+                torch.tensor([0.2, 0.0]), 1, "auto", **kwargs)
+        self.last_pass_label = captured.get("pass_label")
+        return captured["cmd"]
+
+    def test_refine_pass_label_matches_the_two_pass_labels(self):
+        self._refine_command()
+        self.assertEqual(self.last_pass_label, "[Pass 2]")
+
+    def test_spark_and_attention_reach_the_engine(self):
+        cmd = self._refine_command(attention="fp4", sparse_attention="fp4")
+        self.assertIn("--spark", cmd, "refine pass must request Spark sparse attention")
+        self.assertEqual(cmd[cmd.index("--spark") + 1], "on")
+        self.assertIn("attn=fp4", cmd, "attention precision must be forwarded")
+        self.assertIn("attn-sparse=fp4", cmd)
+        self.assertIn("--spark-topk", cmd)
+        self.assertIn("--spark-warmup", cmd)
+        self.assertIn("--spark-min-rows", cmd)
+
+    def test_defaults_stay_silent_like_pass_one(self):
+        cmd = self._refine_command()           # attention auto, sparse off, no explicit spark args
+        self.assertNotIn("attn=auto", cmd)
+        self.assertNotIn("attn-sparse=off", cmd)
 
 
 if __name__ == "__main__":

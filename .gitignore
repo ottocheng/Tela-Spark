@@ -18,3 +18,15 @@ __pycache__/
 *.rej
 .venv/
 venv/
+
+# Agent scratch: plans, ledgers and helper scripts.
+.superpowers/
+
+# Leftovers from `pip install -e .` and `python -m build`.
+*.egg-info/
+build/
+dist/
+
+# File-manager droppings from Windows and macOS desktops.
+.DS_Store
+Thumbs.db

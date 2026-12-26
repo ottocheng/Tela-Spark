@@ -1,10 +1,9 @@
 """ComfyUI Manager post-install hook: build the Tela runtime from source on aarch64.
 
-Tela publishes no aarch64 release asset. Every tag on sfumato-ai/tela ships only
-`tela-linux-x86_64.tar.gz`, `tela-windows-x86_64.zip` and the two x86_64 w4a4 libraries, so
-there is nothing to download on ARM. This installer therefore clones the
-pinned tag, applies `tela-spark-patch/engine-abi5-adaln-full.patch`, and builds it — which is the
-only way to get a runtime on this architecture that can actually do what this pack needs.
+Tela publishes no aarch64 release asset — its release builds are x86_64 only — so there is
+nothing usable to download on ARM. This installer therefore clones the pinned tag, applies
+`tela-spark-patch/engine-abi5-adaln-full.patch`, and builds it — which is the only way to get a
+runtime on this architecture that can actually do what this pack needs.
 
 The patch is not optional. Stock v0.5.1 does not register `adaln_proj.linear` as a LoRA target
 (so the fusion turbo LoRA will not load), carries a single standalone `audio` field in ABI 4
@@ -97,8 +96,8 @@ def configure_args(arch):
     return args
 
 
-# Building with every core can get SIGTERMed part-way through this tree. Four jobs completes, so cap
-# rather than follow os.cpu_count().
+# Four build jobs finish reliably where one job per core can run out of memory part-way through
+# this tree, so cap rather than follow os.cpu_count().
 MAX_BUILD_JOBS = 4
 
 BUILD_TIMEOUT = 4 * 60 * 60  # a cold build is long; do not let it hang forever
@@ -323,7 +322,7 @@ def _warn_environment(root):
     """Report what a fresh machine is missing, without ever failing the install.
 
     None of this is needed to build the runtime, so every line is informational: ffmpeg is needed
-    by the motion-context nodes at render time, the two ComfyUI core modules by the bundled
+    by the MC: Build mask node at render time, the two ComfyUI core modules by the bundled
     examples, and the weights by any render at all.
     """
     comfyui = root.parent.parent
@@ -331,8 +330,8 @@ def _warn_environment(root):
 
     missing_media = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
     if missing_media:
-        print(f"[Tela-Spark]   {', '.join(missing_media)} not on PATH — the motion-context nodes and "
-              f"the deprecated Render node need them. Install ffmpeg.", flush=True)
+        print(f"[Tela-Spark]   {', '.join(missing_media)} not on PATH — the MC: Build mask node "
+              f"needs them. Install ffmpeg.", flush=True)
     else:
         print("[Tela-Spark]   ffmpeg/ffprobe: found", flush=True)
 
@@ -340,7 +339,7 @@ def _warn_environment(root):
             if not (comfyui / "comfy_extras" / name).is_file()]
     if core:
         print(f"[Tela-Spark]   ComfyUI is missing {', '.join(core)} — the bundled example workflows "
-              f"need Empty MiniMax H3 AV Latent and Resolution Selector. Update ComfyUI.", flush=True)
+              f"need Empty MiniMax H3 AV Latent (and, for FL2VA, Resolution Selector). Update ComfyUI.", flush=True)
     else:
         print("[Tela-Spark]   ComfyUI core nodes for the examples: found", flush=True)
 

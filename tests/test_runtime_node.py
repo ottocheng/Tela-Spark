@@ -41,14 +41,14 @@ class RuntimeNodeTest(unittest.TestCase):
             coro2.send(None)
         except StopIteration as done2:
             nodes = done2.value
-        self.assertEqual(len(nodes), 8)
+        self.assertEqual(len(nodes), 9)
         # The four deprecated nodes and the three unused MC helpers are gone for good; a regression
         # that re-registers one shows up here as an unexpected id.
         self.assertEqual(
             sorted(n.__name__ for n in nodes),
             ["TelaAddLoRA", "TelaCheckRuntime", "TelaFL2VASampler", "TelaMotionContextCanvasLatent",
              "TelaMotionContextMask", "TelaMotionContextSaveLatent", "TelaMotionContextTrim",
-             "TelaRef2VASampler"])
+             "TelaRef2VASampler", "TelaResolution"])
 
     def test_register_routes_is_idempotent(self):
         runtime_node = load_plugin_module("runtime_node")
@@ -70,7 +70,7 @@ class RuntimeNodeTest(unittest.TestCase):
             lib_dir.mkdir()
             (lib_dir / "libh3.so").write_bytes(b"so")
             with patch.object(runtime_node, "find_executable", return_value=exe), \
-                 patch.object(runtime_node.sys, "platform", "linux"):
+                 patch.object(sys, "platform", "linux"):
                 result = runtime_node.check_runtime_status()
                 self.assertFalse(result["runtime_ready"])
                 self.assertIn("vocab.json", result["status"])
@@ -93,7 +93,7 @@ class RuntimeNodeTest(unittest.TestCase):
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.touch()
-            with patch.object(runtime_node.sys, "platform", "linux"):
+            with patch.object(sys, "platform", "linux"):
                 runtime_node._verify_runtime_files(root / "tela", managed_root=None)
 
     def test_prompt_names_match_installed_paths_in_both_directions(self):

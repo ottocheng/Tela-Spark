@@ -3,7 +3,7 @@
 pytest's `resolve_package_path` requires every directory on the way up to be a valid identifier, so
 a folder named `Tela-Spark` cannot be resolved as a package. pytest then falls back to importing
 this folder's `__init__.py` as a top-level module named `__init__`, and every relative import in it
-fails with "attempted relative import with no known parent package" — all 75 tests error at setup.
+fails with "attempted relative import with no known parent package" — every test errors at setup.
 
 Registering the folder as a synthetic package and pre-seeding `sys.modules["__init__"]` makes that
 later import a cache hit, so the file is never executed a second time without a parent package.

@@ -1,18 +1,13 @@
 """ComfyUI inputs and VIDEO output for the independent Tela runtime."""
 from pathlib import Path
-import tempfile
-import wave
 
 import folder_paths
-from comfy import model_management
-from comfy_api.latest import InputImpl, Types, io
+from comfy_api.latest import io
 from PIL import Image
 
 from .backend import (
     MAX_REFERENCE_AUDIOS, MAX_REFERENCE_IMAGES, MAX_REFERENCE_VIDEO_AUDIOS,
-    MAX_REFERENCE_VIDEOS, LoRA, Weights, ensure_temp_root,
-    find_executable,
-    prepare_vram_for_subprocess, render_command, run_render, validate_reference_inputs,
+    MAX_REFERENCE_VIDEOS, LoRA,
 )
 
 
@@ -29,10 +24,6 @@ SAMPLER_MODEL_FIELDS = {
 TELA_MODEL_FIELDS = {
     "TelaSparkFL2VASampler": SAMPLER_MODEL_FIELDS,
     "TelaSparkRef2VASampler": SAMPLER_MODEL_FIELDS,
-    "TelaSparkH3Sampler": SAMPLER_MODEL_FIELDS,
-    "TelaSparkPikaLatent": SAMPLER_MODEL_FIELDS,
-    "TelaSparkRefineLatent": {"checkpoint": "diffusion_models", "lora": "loras"},
-    "TelaSparkRender": {**SAMPLER_MODEL_FIELDS, "lora": "loras"},
     "TelaSparkAddLoRA": {"lora": "loras"},
 }
 
@@ -107,18 +98,7 @@ def reference_audio_samples(audio):
     return waveform[0].detach().cpu().transpose(0, 1).float().clamp(-1, 1).contiguous()
 
 
-def save_audio_reference(audio, path: Path) -> Path:
-    samples = reference_audio_samples(audio)
-    pcm = (samples * 32767).round().numpy().astype("<i2").tobytes()
-    with wave.open(str(path), "wb") as output:
-        output.setnchannels(samples.shape[1])
-        output.setsampwidth(2)
-        output.setframerate(audio["sample_rate"])
-        output.writeframes(pcm)
-    return path
-
-
-# Every reference picture is its own socket, so all nine are visible on the node instead of
+# Every reference picture is its own socket, so all six are visible on the node instead of
 # appearing only as the Autogrow group is expanded.
 REF_IMAGE_SOCKETS = tuple(f"ref_image_{i}" for i in range(MAX_REFERENCE_IMAGES))
 # Every reference video is its own socket too. The engine takes up to k_max_guides of them.
@@ -139,7 +119,7 @@ def ref2va_inputs(*, accept_image_batches=False):
                          tooltip=f"Reference picture {index + 1} of {MAX_REFERENCE_IMAGES}. "
                                  "Pictures are numbered in socket order.")
           for index, name in enumerate(REF_IMAGE_SOCKETS)],
-        # The standalone reference audios come BEFORE the reference videos, on Otto's instruction.
+        # The standalone reference audios come BEFORE the reference videos.
         # ComfyUI's own node orders them the other way round (images, videos, video audios,
         # audios); the pairing rule is unchanged, only where the sockets sit on the canvas.
         *[io.Audio.Input(name, optional=True,
@@ -158,25 +138,9 @@ def ref2va_inputs(*, accept_image_batches=False):
     ]
 
 
-def collect_reference_video_audios(sockets):
-    """The soundtrack overrides, keyed by index so ref_video_audio_N pairs with ref_video_N."""
-    return {index: sockets[name] for index, name in enumerate(REF_VIDEO_AUDIO_SOCKETS)
-            if sockets.get(name) is not None}
-
-
-def collect_reference_audios(sockets):
-    """Every connected standalone reference audio, in socket order."""
-    return [sockets[name] for name in REF_AUDIO_SOCKETS if sockets.get(name) is not None]
-
-
 def collect_reference_pictures(sockets):
     """Turn the explicit ref_image_N values into the ordered picture list."""
     return ordered_reference_pictures({name: sockets.get(name) for name in REF_IMAGE_SOCKETS})
-
-
-def collect_reference_videos(sockets):
-    """Every connected ref_video_N, in socket order."""
-    return [sockets[name] for name in REF_VIDEO_SOCKETS if sockets.get(name) is not None]
 
 
 def _reference_sort_key(item):

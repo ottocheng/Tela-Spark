@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-import sys
 from threading import Event
 
 from aiohttp import web

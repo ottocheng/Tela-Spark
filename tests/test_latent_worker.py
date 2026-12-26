@@ -16,8 +16,8 @@ class TelaLatentTest(unittest.TestCase):
             latent_worker.video_shape(480, 864, 73, 24 * 17 * 54 * 30)
 
     def test_generation_options_sends_knots_without_steps(self):
-        # pika_6 is gone, so every job goes through generation_options(). knots= must be sent
-        # without steps= or h3 drops both and falls back to its 6-step default.
+        # Every job goes through generation_options(). knots= must be sent without steps=, or
+        # h3 drops both and falls back to its 6-step default.
         job = dict(checkpoint="E:/ref.safetensors", text_encoder="E:/encoder.safetensors",
                    video_vae="F:/video.safetensors", audio_vae="F:/audio.safetensors",
                    tokenizer="F:/assets/tokenizer", vram_budget="12gb",
@@ -57,6 +57,58 @@ class TelaLatentTest(unittest.TestCase):
         self.assertIn("spark-topk=0.2", options)
         self.assertFalse([option for option in options if option.startswith("spark-tau=")])
 
+    def test_passthrough_table_matches_the_backend_engine_options(self):
+        from _comfy_stubs import load_plugin_module
+
+        backend = load_plugin_module("backend")
+        expected = {socket: key for socket, key, *_ in backend.ENGINE_PASSTHROUGH}
+        self.assertEqual(latent_worker.PASSTHROUGH_KEYS, expected)
+
+    def test_upscaling_options_are_emitted_only_for_a_two_pass_job(self):
+        job = dict(checkpoint="E:/h3.safetensors", text_encoder="E:/encoder.safetensors",
+                   video_vae="F:/video.safetensors", audio_vae="F:/audio.safetensors",
+                   tokenizer="F:/assets/tokenizer", vram_budget="12gb", sampler="euler", knots="1,0",
+                   loras=["F:/p.safetensors:0.4:branch"])
+        self.assertFalse([o for o in latent_worker.generation_options(job) if o.startswith("upscaling-")],
+                         "a one-pass job sends no upscaling option")
+        upscaling = dict(width=1920, height=1088, knots="0.92307692,0.8,0", cfg=1.0, shift=12.0,
+                         loras=["F:/p.safetensors:0.8:branch"])
+        options = latent_worker.generation_options(dict(job, upscaling=upscaling))
+        for option in ("upscaling-size=1920x1088", "upscaling-knots=0.92307692,0.8,0", "upscaling-cfg=1",
+                       "upscaling-lora=none", "upscaling-lora=F:/p.safetensors:0.8:branch"):
+            self.assertIn(option, options)
+        self.assertFalse([o for o in options if o.startswith("upscaling-shift=")],
+                         "upscaling-knots already folds the second pass's shift into the sigmas")
+        # The pass-1 LoRAs stay on the option list; upscaling-lora=none sits right before the pass-2 entries.
+        self.assertEqual(options[options.index("lora=none"):],
+                         ["lora=none", "lora=F:/p.safetensors:0.4:branch", "upscaling-size=1920x1088",
+                          "upscaling-knots=0.92307692,0.8,0", "upscaling-cfg=1",
+                          "upscaling-lora=none", "upscaling-lora=F:/p.safetensors:0.8:branch"])
+        # No upscaling stack connected: pass 2 inherits pass 1's LoRAs and nothing is sent.
+        inherited = latent_worker.generation_options(dict(job, upscaling=dict(upscaling, loras=None)))
+        self.assertFalse([o for o in inherited if o.startswith("upscaling-lora")])
+        self.assertEqual([o for o in options if not o.startswith("upscaling-lora")],
+                         [o for o in inherited if not o.startswith("upscaling-lora")])
+
+    def test_progress_numbers_the_pass_for_the_comfy_log(self):
+        # The engine emits SAMPLE_START once per pass; the second one begins the upscaling pass.
+        progress = latent_worker.RenderProgress(4, pathlib.Path("no-such.log"))
+        self.assertEqual(progress.update(2, 0, 4, 0, 50), (1, 42))
+        self.assertEqual(progress.pass_no, 1)
+        self.assertEqual(progress.update(4, 3, 4, 50, 50), (41, 42))
+        self.assertEqual(progress.pass_no, 1)
+        self.assertEqual(progress.update(2, 0, 2, 0, 50), (1, 22))
+        self.assertEqual(progress.pass_no, 2)
+        self.assertEqual(progress.update(4, 1, 2, 50, 50), (21, 22))
+        self.assertEqual(progress.pass_no, 2)
+
+    def test_progress_file_tells_comfyui_which_pass_is_running(self):
+        import inspect
+
+        # ComfyUI polls the progress file; a SAMPLE_START payload can be overwritten before it is
+        # read, so the pass number travels with every payload rather than being inferred there.
+        self.assertIn('"pass": progress.pass_no', inspect.getsource(latent_worker.render))
+
     def test_progress_units_monotonically_advance_across_stages(self):
         enc = latent_worker.progress_units(0, 0, 6, 0, 50, 6)
         mid = latent_worker.progress_units(3, 2, 6, 25, 50, 6)
@@ -89,6 +141,51 @@ class TelaLatentTest(unittest.TestCase):
         self.assertIn("vram-budget=6gb", enabled)
         self.assertIn("window-frames=243", enabled)
         self.assertEqual([item for item in enabled if item != "window-frames=243"], default)
+
+    def test_silent_audio_fallback_matches_comfy_duration(self):
+        import ctypes as c
+        import types
+        from unittest.mock import patch
+
+        import numpy as np
+
+        for frames, expected_steps in ((73, 122), (124, 207)):
+            with self.subTest(frames=frames), tempfile.TemporaryDirectory() as directory:
+                latent_floats = 24 * (((frames - 5) // 17) * 5 + 2) * 2 * 2
+                samples = np.zeros(latent_floats, dtype=np.float32)
+                library = types.SimpleNamespace()
+                library.h3_abi_version = lambda: 5
+                library.h3_picture_bytes = lambda: c.sizeof(latent_worker.Picture)
+                library.h3_inputs_bytes = lambda: c.sizeof(latent_worker.InputsAbi5)
+                library.h3_outputs_bytes = lambda: c.sizeof(latent_worker.Outputs)
+                library.h3_open = lambda _options, _count: 1
+                library.h3_error = lambda _engine: b""
+                library.h3_close = lambda _engine: None
+                library.h3_set_progress = lambda _engine, _callback, _context: None
+
+                def h3_render(_engine, _inputs, outputs):
+                    result = outputs._obj
+                    result.width, result.height, result.frame_count = 32, 32, frames
+                    result.latent = samples.ctypes.data_as(latent_worker.PCM)
+                    result.latent_floats = samples.size
+                    result.frames = c.cast(c.c_void_p(1), latent_worker.RGB)
+                    result.audio = None
+                    result.audio_samples = 0
+                    return 0
+
+                library.h3_render = h3_render
+                job = dict(
+                    library=str(pathlib.Path(directory) / "libh3.so"), tokenizer="tokenizer",
+                    checkpoint="ckpt", text_encoder="encoder", video_vae="video", audio_vae="audio",
+                    vram_budget="auto", sampler="euler", knots="1,0", loras=[],
+                    prompt="prompt", width=32, height=32, frames=frames, seed=1,
+                    references=[], audio_mode="none", preview=False,
+                )
+                output = pathlib.Path(directory) / "result.npz"
+                with patch.object(latent_worker.c, "CDLL", return_value=library):
+                    latent_worker.render(job, str(output))
+                with np.load(output, allow_pickle=False) as data:
+                    self.assertEqual(data["audio"].shape, (expected_steps * 800, 2))
 
     def test_pin_progress_ignores_local_blocks_and_keeps_global_total_until_end(self):
         with tempfile.TemporaryDirectory() as directory:

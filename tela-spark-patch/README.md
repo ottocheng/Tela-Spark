@@ -5,7 +5,7 @@ hand.
 
 | File | What it is |
 |---|---|
-| `engine-abi5-adaln-full.patch` | The patch. 22 files, +564 / −38, against **v0.5.1** (`63118a0963d7bd734fa6f07fce010bf032485e5b`). |
+| `engine-abi5-adaln-full.patch` | The patch, against **v0.5.1** (`63118a0963d7bd734fa6f07fce010bf032485e5b`). Run `git apply --numstat tela-spark-patch/engine-abi5-adaln-full.patch` for its current file and line counts. |
 | `ENGINE_PATCHES.md` | Why each change exists, with the measurements behind it. |
 | `build.sh` | Clone → patch → build → install → verify, for people who want the engine without ComfyUI. |
 | `NOTICE.md` | Upstream copyright and licence. Read it before redistributing anything built from this. |
@@ -46,6 +46,9 @@ python install.py            # from the pack folder; see the pack README
    198,600 rows silently ran dense.
 7. **adaln width read from the checkpoint header** — a LoRA trained against either adaln layout
    resolves.
+8. **Two-pass upscaling in one engine session** — engine options `upscaling-size`, `upscaling-knots`,
+   `upscaling-lora` and `upscaling-cfg`, the samplers' `upscaling*` inputs, and `[Pass 1]`/`[Pass 2]` log
+   labels. Pass 2 upscales pass 1's latent and samples it in the same session, decoding once.
 
 `ENGINE_PATCHES.md` has the root cause, the arithmetic and the dead ends for each.
 
@@ -56,7 +59,7 @@ The patch is the source of truth, and it must stay in step with the tree it was 
 ```bash
 git -C <your tela checkout> diff > tela-spark-patch/engine-abi5-adaln-full.patch
 git clone --depth 1 --branch v0.5.1 https://github.com/sfumato-ai/tela.git /tmp/pristine
-git -C /tmp/pristine apply --check tela-spark-patch/engine-abi5-adaln-full.patch   # must be clean
+git -C /tmp/pristine apply --check "$PWD/tela-spark-patch/engine-abi5-adaln-full.patch"   # must be clean
 ```
 
 A patch that only reverse-applies to your already-patched tree proves nothing.

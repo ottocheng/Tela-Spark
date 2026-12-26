@@ -9,6 +9,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 
 from .install import load_runtime_release, runtime_directory
 
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 H3_FPS = 24
 # Socket counts follow ComfyUI's MiniMaxH3ReferenceToVideo, whose Autogrow templates are
 # ref_image_ (max 9), ref_video_ (max 3), ref_video_audio_ (max 3) and ref_audio_ (max 3).
-# Otto asked for 6 / 4 / 4 / 4. The Autogrow max is a FRONTEND cap: that node's execute loops walk
+# This pack offers 6 / 4 / 4 / 4. The Autogrow max is a FRONTEND cap: that node's execute loops walk
 # the dict with no cap, so passing a fourth entry works.
 MAX_REFERENCE_IMAGES = 6
 MAX_REFERENCE_VIDEOS = 4
@@ -194,15 +195,6 @@ def make_comfy_progress_callback():
 
 
 @dataclass(frozen=True)
-class Weights:
-    checkpoint: Path
-    text_encoder: Path
-    video_vae: Path
-    audio_vae: Path
-    lora: Path | None = None
-
-
-@dataclass(frozen=True)
 class LoRA:
     path: Path
     strength: float
@@ -242,19 +234,28 @@ def find_executable() -> Path:
     )
 
 
+def h3_library_name() -> str:
+    if sys.platform == "win32":
+        return "h3.dll"
+    if sys.platform == "darwin":
+        return "libh3.dylib"
+    return "libh3.so"
+
+
 def runtime_root(executable: Path) -> Path:
     adjacent = executable.parent
     if (adjacent / "assets").is_dir():
         return adjacent
-    if adjacent.name.lower() != "bin" and executable.with_name("libh3.so").is_file():
+    if adjacent.name.lower() != "bin" and executable.with_name(h3_library_name()).is_file():
         return adjacent
     return adjacent.parent
 
 
 def find_h3_library(executable: Path) -> Path:
+    name = h3_library_name()
     candidates = (
-        runtime_root(executable) / "lib" / "libh3.so",
-        executable.with_name("libh3.so"),
+        runtime_root(executable) / "lib" / name,
+        executable.with_name(name),
     )
     for path in candidates:
         if path.is_file():
@@ -264,6 +265,8 @@ def find_h3_library(executable: Path) -> Path:
 
 
 def tela_subprocess_env(executable: Path, *, library: Path | None = None):
+    if sys.platform == "win32":
+        return None
     if library is None:
         try:
             library = find_h3_library(executable)
@@ -333,64 +336,6 @@ def sampler_generation_audio(keep_audio, reference_audio):
     return "generate", reference_audio
 
 
-def render_command(
-    *, executable, weights, prompt_file, output, mode, width, height, frames,
-    steps, seed, sampler, shift, lora_strength, audio, vram_budget,
-    reference_image=None, last_frame=None, reference_images=(),
-    reference_video=None, reference_audio=None, extra_loras=(),
-) -> list[str]:
-    if width <= 0 or height <= 0 or width % 32 or height % 32:
-        raise ValueError("Width and height must be positive multiples of 32.")
-    if frames < 5 or (frames - 5) % 17:
-        raise ValueError("H3 video frames must be 17 × n + 5, for example 73 or 124.")
-    if mode == "Ref2VA" and last_frame is not None:
-        raise ValueError("The last frame input is available only with FL2VA.")
-    validate_reference_inputs(
-        mode, primary_picture=reference_image is not None, extra_picture_count=len(reference_images),
-        guide=reference_video is not None, audio=reference_audio is not None,
-    )
-    if audio == "forced" and reference_video is None and reference_audio is None:
-        raise ValueError("Forced audio requires a reference audio clip or a guide video with sound.")
-
-    command = [
-        str(executable), "render",
-        "--checkpoint", str(weights.checkpoint),
-        "--text-encoder", str(weights.text_encoder),
-        "--video-vae", str(weights.video_vae),
-        "--video-vae-decode", str(weights.video_vae),
-        "--audio-vae", str(weights.audio_vae),
-        "--prompt", f"@{prompt_file}",
-        "--width", str(width), "--height", str(height), "--frames", str(frames),
-        "--steps", str(steps), "--seed", str(seed), "--sampler", sampler,
-        "--shift", shift, "--cfg", "1.0", "--audio", audio,
-        "--vram-budget", vram_budget, "--preview", "off", "--lora", "none",
-        "-o", str(output),
-    ]
-    loras = (LoRA(weights.lora, lora_strength), *extra_loras) if weights.lora is not None else extra_loras
-    for lora in loras:
-        command.extend(["--lora", lora.argument()])
-    if reference_image is not None:
-        flag = "--first-frame" if mode == "FL2VA" else "--ref"
-        command.extend([flag, str(reference_image)])
-    for picture in reference_images:
-        command.extend(["--ref", str(picture)])
-    if reference_video is not None:
-        command.extend(["--guide", str(reference_video)])
-    if reference_audio is not None:
-        command.extend(["--ref", str(reference_audio)])
-    if last_frame is not None:
-        command.extend(["--last-frame", str(last_frame)])
-    return command
-
-
-def run_render(command, output: Path, check_interrupted) -> None:
-    for executable in ("ffmpeg", "ffprobe"):
-        if shutil.which(executable) is None:
-            raise FileNotFoundError(f"{executable} is missing from the ComfyUI process PATH.")
-    run_output_process(command, output, check_interrupted, "an MP4",
-                       env=tela_subprocess_env(Path(command[0])))
-
-
 def _terminate_process_tree(process: subprocess.Popen) -> None:
     if hasattr(os, "killpg"):
         try:
@@ -410,7 +355,7 @@ _STAGE_NAMES = {
 }
 
 
-def _log_stage(stage, step, steps, block, blocks) -> None:
+def _log_stage(stage, step, steps, block, blocks, pass_label=None) -> None:
     """Write one [INFO] line per stage/step change.
 
     The engine prints nothing between `codecs evicted text_encoder after encode` and the closing
@@ -421,23 +366,29 @@ def _log_stage(stage, step, steps, block, blocks) -> None:
     `step` is a 0-based index (see h3_progress_event), so it is shown 1-based. Stages that are not
     step-based (encode, decode) print no step numbers: "decode done 0/4" would say nothing.
     """
-    if stage is None:
+    if stage is None or stage == 8:
+        # 8 is CALIBRATE: fired per block while the weights load, none of it step-based and none
+        # of it new (the engine's own `ready in N s` banner sums it). Pass 1 never reaches here
+        # with it — its callback is registered after h3_open — but the request path registers at
+        # open and logged nine identical "calibrate" lines.
         return
     name = _STAGE_NAMES.get(stage, f"stage {stage}")
+    prefix = f"{pass_label} " if pass_label else ""
     if stage in (3, 4) and steps:
         # BLOCK and STEP_X0 both carry the sampling step; BLOCK adds a block counter for windowed
         # renders, where the step is spread across blocks.
         shown = (step or 0) + 1
         if stage == 3 and blocks:
-            logger.info("[Tela-Spark] sampling step %s/%s · block %s/%s",
-                        shown, steps, block, blocks)
+            logger.info("[Tela-Spark] %ssampling step %s/%s · block %s/%s",
+                        prefix, shown, steps, block, blocks)
         else:
-            logger.info("[Tela-Spark] sampling step %s/%s", shown, steps)
+            logger.info("[Tela-Spark] %ssampling step %s/%s", prefix, shown, steps)
     else:
-        logger.info("[Tela-Spark] %s", name)
+        logger.info("[Tela-Spark] %s%s", prefix, name)
 
 
-def _read_progress(progress_file: Path | None, last_reported, on_progress, last_stage=None):
+def _read_progress(progress_file: Path | None, last_reported, on_progress, last_stage=None,
+                   pass_label=None):
     if progress_file is None or not progress_file.is_file():
         return last_reported, last_stage
     try:
@@ -449,8 +400,11 @@ def _read_progress(progress_file: Path | None, last_reported, on_progress, last_
     stage = payload.get("stage")
     key = (stage, payload.get("step"), payload.get("block"))
     if key != last_stage:
+        label = pass_label
+        if isinstance(pass_label, (tuple, list)):
+            label = pass_label[min(int(payload.get("pass", 1)), len(pass_label)) - 1]
         _log_stage(stage, payload.get("step"), payload.get("steps"),
-                   payload.get("block"), payload.get("blocks"))
+                   payload.get("block"), payload.get("blocks"), pass_label=label)
         last_stage = key
 
     if on_progress is not None and current != last_reported and current[1] > 0:
@@ -461,8 +415,15 @@ def _read_progress(progress_file: Path | None, last_reported, on_progress, last_
 
 def run_output_process(
     command, output: Path, check_interrupted, description: str,
-    *, progress_file: Path | None = None, on_progress=None, env=None,
+    *, progress_file: Path | None = None, on_progress=None, env=None, pass_label=None,
 ) -> None:
+    """Run one Tela subprocess and surface its log.
+
+    `pass_label` tags every line this emits, so a two-pass render's log says which pass a line
+    belongs to — "[Pass 1]" for the first pass, "[Pass 2]" for the second. A (pass 1, pass 2) pair
+    follows the pass the worker reports instead: both passes of an upscaling job run in ONE process,
+    and the worker numbers them in the progress file.
+    """
     log_path = output.with_suffix(".log")
     check_interrupted()
     last_reported = None
@@ -477,18 +438,18 @@ def run_output_process(
             while process.poll() is None:
                 check_interrupted()
                 last_reported, last_stage = _read_progress(
-                    progress_file, last_reported, on_progress, last_stage)
+                    progress_file, last_reported, on_progress, last_stage, pass_label=pass_label)
                 try:
                     process.wait(timeout=0.25)
                 except subprocess.TimeoutExpired:
                     continue
             last_reported, last_stage = _read_progress(
-                progress_file, last_reported, on_progress, last_stage)
+                progress_file, last_reported, on_progress, last_stage, pass_label=pass_label)
         finally:
             if process.poll() is None:
                 _terminate_process_tree(process)
 
-    _emit_tela_summary(log_path)
+    _emit_tela_summary(log_path, pass_label=pass_label)
     if process.returncode or not output.is_file() or not output.stat().st_size:
         with log_path.open("rb") as log:
             log.seek(max(0, log_path.stat().st_size - 8192))
@@ -496,7 +457,9 @@ def run_output_process(
         raise RuntimeError(f"Tela did not produce {description} (exit {process.returncode}). Log: {log_path}\n{tail}")
 
 
-def _emit_tela_summary(log_path: Path) -> None:
+def _emit_tela_summary(log_path: Path, pass_label=None) -> None:
+    # stages, render and perf each describe the whole render, so a per-pass pair leaves them untagged.
+    prefix = f"{pass_label} " if isinstance(pass_label, str) and pass_label else ""
     try:
         with log_path.open(encoding="utf-8", errors="replace") as log:
             for raw_line in log:
@@ -506,13 +469,13 @@ def _emit_tela_summary(log_path: Path) -> None:
                 # prompt changes). It is not a fault, so it must not surface as a WARNING and trip
                 # "fix the warnings" sweeps. Other perf:warn lines stay at WARNING.
                 if line.startswith("[tela:perf:warn]") and "text_evictions=" in line:
-                    logger.info("[Tela-Spark] %s", line)
+                    logger.info("[Tela-Spark] %s%s", prefix, line)
                 elif line.startswith(("[tela:perf:warn]", "tela: context windowing enabled")):
-                    logger.warning("[Tela-Spark] %s", line)
+                    logger.warning("[Tela-Spark] %s%s", prefix, line)
                 elif line.startswith(TELA_SUMMARY_PREFIXES):
-                    logger.info("[Tela-Spark] %s", line)
+                    logger.info("[Tela-Spark] %s%s", prefix, line)
                 elif line.startswith("window_step "):
-                    logger.debug("[Tela-Spark] %s", line)
+                    logger.debug("[Tela-Spark] %s%s", prefix, line)
     except OSError:
         return
-    logger.debug("[Tela-Spark] Process log retained at %s", log_path)
+    logger.debug("[Tela-Spark] %sProcess log retained at %s", prefix, log_path)

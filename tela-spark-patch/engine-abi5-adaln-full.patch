@@ -1,3 +1,65 @@
+diff --git a/native/apps/tela/render.cpp b/native/apps/tela/render.cpp
+index 094b045..f9f07b9 100644
+--- a/native/apps/tela/render.cpp
++++ b/native/apps/tela/render.cpp
+@@ -32,6 +32,7 @@ struct RenderCli {
+   std::vector<std::string> refmods;
+   fs::path first_frame, last_frame, canvas, audio, output;
+   std::string prompt, prompt_neg, request, name, shots;
++  fs::path progress_file;
+   bool has_prompt = false, has_name = false;
+   float cfg = 0.0f;
+   std::uint64_t seed = 0;
+@@ -101,6 +102,7 @@ RenderCli parse_args(const std::vector<std::string>& args) {
+     } else if (key == "output") cli.output = cur.need(key, eq);
+     else if (key == "name") { cli.name = cur.need(key, eq); cli.has_name = true; }
+     else if (key == "request") cli.request = cur.need(key, eq);
++    else if (key == "progress-file") cli.progress_file = cur.need(key, eq);
+     else if (key == "seed") {
+       const std::string val = cur.need(key, eq);
+       cli.seed = (val == "-1" || val == "random") ? random_seed() : parse_flag_int<std::uint64_t>(key, val);
+@@ -266,6 +268,28 @@ struct HudRelay {
+   }
+ };
+ 
++// --progress-file: the request path (--request) has no HUD, so nothing reaches ComfyUI while it
++// runs. This writes the JSON latent_worker.py writes, so the pack's existing _read_progress
++// turns it back into the sampling-step lines.
++struct ProgressFile {
++  fs::path path;
++
++  static void callback(void* ctx, const h3_progress_event* ev) {
++    if (!ctx || !ev) return;
++    auto* self = static_cast<ProgressFile*>(ctx);
++    const int steps = ev->steps > 0 ? ev->steps : 1;
++    const int total = steps * 10 + 2;
++    const double frac = ev->blocks > 0 ? double(ev->block) / double(ev->blocks) : 0.0;
++    const int value = ev->stage <= H3_STAGE_ENCODE_DONE
++                          ? 0
++                          : std::min(total, 1 + int((ev->step + frac) * 10));
++    std::ofstream out(self->path, std::ios::binary | std::ios::trunc);
++    out << "{\"value\":" << value << ",\"max\":" << total << ",\"stage\":" << int(ev->stage)
++        << ",\"step\":" << ev->step << ",\"steps\":" << ev->steps << ",\"block\":" << ev->block
++        << ",\"blocks\":" << ev->blocks << "}";
++  }
++};
++
+ struct RelayDetach {
+   h3_engine* handle = nullptr;
+   ~RelayDetach() { if (handle) h3_set_progress(handle, nullptr, nullptr); }
+@@ -304,7 +328,11 @@ void run_request(const RenderCli& cli) {
+   std::unique_ptr<PreviewHud> open_hud;
+   if (is_preview_enabled(requested_preview_mode(cli.options), 2))
+     open_hud = std::make_unique<PreviewHud>(cli.output.filename().string());
+-  const Engine engine(cli.options, open_hud ? PreviewHud::callback : nullptr, open_hud.get());
++  ProgressFile progress{cli.progress_file};
++  h3_progress_fn fn = open_hud ? PreviewHud::callback : nullptr;
++  void* fn_ctx = open_hud.get();
++  if (!cli.progress_file.empty()) fn = ProgressFile::callback, fn_ctx = &progress;
++  const Engine engine(cli.options, fn, fn_ctx);
+   HudDetachGuard detach{engine.handle, open_hud};
+   h3_inputs inputs{};
+   inputs.request = cli.request.c_str();
 diff --git a/native/include/h3/engine.h b/native/include/h3/engine.h
 index 6771128..9bd3beb 100644
 --- a/native/include/h3/engine.h
@@ -36,8 +98,39 @@ index 6771128..9bd3beb 100644
  } h3_inputs;
  
  // Engine-owned until the next h3_render or h3_close.
+diff --git a/native/src/core/heap.cpp b/native/src/core/heap.cpp
+index 31b2c8f..d3bb6e7 100644
+--- a/native/src/core/heap.cpp
++++ b/native/src/core/heap.cpp
+@@ -384,6 +384,12 @@ std::vector<Copy> Heap::host_copies(std::size_t offset, std::size_t bytes) const
+   return sources(offset, bytes);
+ }
+ 
++void Heap::invalidate_host() noexcept {
++  if (used_ == 0 || mapped_ == 0) return;
++  host_valid_ = false;
++  tail_start_ = mapped_ < used_ ? mapped_ : k_no_tail;
++}
++
+ std::byte* Heap::host_mut_at(std::size_t offset) {
+   if (!host_ || offset > host_->size() || offset < tail_start_)
+     throw std::logic_error("Heap: host_mut_at requires an offset inside the unmapped host tail");
+diff --git a/native/src/core/heap.h b/native/src/core/heap.h
+index 6ea9ce2..546fc8a 100644
+--- a/native/src/core/heap.h
++++ b/native/src/core/heap.h
+@@ -45,6 +45,9 @@ class Heap {
+   std::uintptr_t base_address() const { return base_; }
+   int device() const noexcept { return device_; }
+   std::byte* host_mut_at(std::size_t offset);
++  // Call after mapped bytes change on the device: the host snapshot of them is stale, while the
++  // unmapped tail keeps its own shadow.
++  void invalidate_host() noexcept;
+   bool is_parked() const { return is_parked_; }
+   bool has_host() const noexcept { return host_ != nullptr; }
+   bool host_is_pinned() const noexcept { return host_ && host_->is_pinned(); }
 diff --git a/native/src/kernels/attn/spark/reblock.cu b/native/src/kernels/attn/spark/reblock.cu
-index ce3c59d..01ef414 100644
+index ce3c59d..729bbc9 100644
 --- a/native/src/kernels/attn/spark/reblock.cu
 +++ b/native/src/kernels/attn/spark/reblock.cu
 @@ -25,7 +25,14 @@ constexpr int landmarks = 32;
@@ -56,7 +149,7 @@ index ce3c59d..01ef414 100644
  constexpr int route_smem_max_tokens = 90000;
  constexpr int big_level_threads = 1024, small_level_threads = 256, tiny_level_threads = 128;
  constexpr int root_threads = 1024;
-@@ -781,16 +788,41 @@ __host__ __device__ inline LevelLayout level_layout(int rows, int max_children,
+@@ -781,16 +788,43 @@ __host__ __device__ inline LevelLayout level_layout(int rows, int max_children,
    }
    l.cum = at;
    l.ids = l.cum + std::size_t(max_children + 1) * sizeof(int);
@@ -78,8 +171,10 @@ index ce3c59d..01ef414 100644
 +  static const int optin = [] {
 +    int device = 0, bytes = 0;
 +    if (cudaGetDevice(&device) != cudaSuccess ||
-+        cudaDeviceGetAttribute(&bytes, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) != cudaSuccess || bytes <= 0)
++        cudaDeviceGetAttribute(&bytes, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) != cudaSuccess || bytes <= 0) {
++      (void)cudaGetLastError();
 +      return 0;
++    }
 +    return bytes;
 +  }();
 +  if (optin <= 0) return 0;
@@ -100,7 +195,7 @@ index ce3c59d..01ef414 100644
    const int h = h0 + blockIdx.y;
    int size = leaves, begin = 0;
    for (int k = 0; k < level; ++k) {
-@@ -815,7 +847,9 @@ __global__ void __launch_bounds__(Threads, Threads == tiny_level_threads ? 3 : 1
+@@ -815,7 +849,9 @@ __global__ void __launch_bounds__(Threads, Threads == tiny_level_threads ? 3 : 1
    WarpScratch* scratch = reinterpret_cast<WarpScratch*>(raw + layout.scratch);
    float* dirs = reinterpret_cast<float*>(raw + layout.dirs);
    int* cum = reinterpret_cast<int*>(raw + layout.cum);
@@ -111,7 +206,7 @@ index ce3c59d..01ef414 100644
    unsigned char* tag = raw + layout.tag;
    unsigned char* forced = teacher ? (raw + layout.forced) : nullptr;
    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, warps = threads / 32;
-@@ -939,7 +973,7 @@ __global__ void __launch_bounds__(Threads, Threads == tiny_level_threads ? 3 : 1
+@@ -939,7 +975,7 @@ __global__ void __launch_bounds__(Threads, Threads == tiny_level_threads ? 3 : 1
  }
  
  struct Carve {
@@ -120,7 +215,7 @@ index ce3c59d..01ef414 100644
  };
  
  Carve carve(int tokens, int heads) {
-@@ -958,6 +992,7 @@ Carve carve(int tokens, int heads) {
+@@ -958,6 +994,7 @@ Carve carve(int tokens, int heads) {
    c.directions = take(h * directions * head_dim * 4);
    c.scores = take(h * directions * n * 4);
    c.tags = tokens > route_smem_max_tokens ? take(h * n) : 0;
@@ -128,7 +223,7 @@ index ce3c59d..01ef414 100644
    c.total = at;
    return c;
  }
-@@ -976,21 +1011,29 @@ void check_call(const Source& src, const Domain& domain) {
+@@ -976,21 +1013,29 @@ void check_call(const Source& src, const Domain& domain) {
  }
  
  void launch_level(const __nv_bfloat16* kp, std::int32_t* perm, const std::int32_t* teacher, float* scores, float* margin, int tokens,
@@ -163,7 +258,7 @@ index ce3c59d..01ef414 100644
    }
    CUDA_CHECK(cudaGetLastError());
  }
-@@ -1016,6 +1059,23 @@ std::vector<std::int32_t> hilbert_samples(std::array<int, 3> grid) {
+@@ -1016,6 +1061,25 @@ std::vector<std::int32_t> hilbert_samples(std::array<int, 3> grid) {
  
  std::size_t reblock_bytes(int video_tokens, int heads) { return carve(video_tokens, heads).total; }
  
@@ -173,8 +268,10 @@ index ce3c59d..01ef414 100644
 +bool reblock_fits_device(int video_tokens) {
 +  int device = 0, optin = 0;
 +  if (cudaGetDevice(&device) != cudaSuccess ||
-+      cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) != cudaSuccess || optin <= 0)
++      cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device) != cudaSuccess || optin <= 0) {
++    (void)cudaGetLastError();
 +    return true;  // cannot tell; leave the decision to launch_level's own guard
++  }
 +  std::vector<Level> levels;
 +  walk(video_tokens / leaf, 0, levels);
 +  for (std::size_t level = 1; level < levels.size(); ++level) {
@@ -187,7 +284,7 @@ index ce3c59d..01ef414 100644
  void fit_factor(const Source& src, const Domain& domain, __nv_bfloat16* factor, cudaStream_t stream) {
    check_call(src, domain);
    const std::size_t bytes = (head_dim * gram_stride + 32 * head_dim) * sizeof(float);
-@@ -1087,7 +1147,8 @@ void run_reblock(const Source& src, const __nv_bfloat16* q_samples, const std::i
+@@ -1087,7 +1151,8 @@ void run_reblock(const Source& src, const __nv_bfloat16* q_samples, const std::i
    CUDA_CHECK(cudaGetLastError());
  
    for (int level = 1; level < int(levels.size()); ++level)
@@ -214,7 +311,7 @@ index 1ec8544..0f15230 100644
  
  void reblock(const Source& src, const Domain& domain, const __nv_bfloat16* factor, void* scratch, std::int32_t* query_permutation,
 diff --git a/native/src/lora/lora.h b/native/src/lora/lora.h
-index a65ed3f..8d5a78a 100644
+index a65ed3f..ab7dd00 100644
 --- a/native/src/lora/lora.h
 +++ b/native/src/lora/lora.h
 @@ -75,10 +75,19 @@ struct StackEntry {
@@ -237,22 +334,33 @@ index a65ed3f..8d5a78a 100644
    Stack() = default;
    Stack(const Stack&) = delete;
    Stack& operator=(const Stack&) = delete;
-@@ -100,6 +109,10 @@ std::vector<Factors> read_factors(const Stack& stack, Apply apply, std::string_v
+@@ -99,6 +108,13 @@ std::size_t factor_bytes(const Stack& stack, Apply apply, std::string_view key);
+ std::vector<Factors> read_factors(const Stack& stack, Apply apply, std::string_view key, void* memory,
                                    cudaStream_t stream);
  std::vector<HostFactors> read_host(const Stack& stack, Apply apply, std::string_view key);
- 
++// fold() on the host, for a weight that is overwritten rather than kept staged: same fma order and
++// bf16 rounding as the kernel.
++void fold_host(float* w, int rows, int cols, std::span<const HostFactors> factors);
++
 +// Read every "<key>.diff_b" override for this target into `bias` (float, `rows` long), scaled by
 +// each file's strength and added in file order. Returns the number of overrides applied.
 +int apply_diff_b(const Stack& stack, std::string_view key, float* bias, int rows);
-+
+ 
  void fold(float* w, int rows, int cols, std::span<const Factors> factors, cudaStream_t stream);
  std::uint32_t seed_of(std::string_view key);
- 
 diff --git a/native/src/lora/stack.cpp b/native/src/lora/stack.cpp
-index fd043da..e2646e8 100644
+index fd043da..fde237d 100644
 --- a/native/src/lora/stack.cpp
 +++ b/native/src/lora/stack.cpp
-@@ -20,6 +20,11 @@ struct SuffixPair {
+@@ -3,6 +3,7 @@
+ #include "lora/lora.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cstddef>
+ #include <optional>
+ #include <stdexcept>
+@@ -20,6 +21,11 @@ struct SuffixPair {
  };
  constexpr SuffixPair suffix_pairs[] = {{".lora_A.weight", ".lora_B.weight"}, {".lora_down.weight", ".lora_up.weight"}};
  constexpr std::string_view alpha_suffix = ".alpha", dm_prefix = "diffusion_model.", kohya_prefix = "lora_unet_";
@@ -264,7 +372,7 @@ index fd043da..e2646e8 100644
  
  std::string shape_text(const TensorView& v) {
    std::string s = "[";
-@@ -199,9 +204,24 @@ Stack open(std::span<const File> files, std::span<const Linear> linears, KeyPoli
+@@ -199,9 +205,24 @@ Stack open(std::span<const File> files, std::span<const Linear> linears, KeyPoli
        const std::string_view sv(name);
        const ClassifiedTensor ct = classify_tensor_suffix(sv);
        if (ct.kind == TensorKind::none) {
@@ -290,10 +398,36 @@ index fd043da..e2646e8 100644
        }
        const std::string_view raw_key = sv.substr(0, sv.size() - ct.suffix.size());
        const std::string_view canonical = strip_prefixes(raw_key);
-@@ -264,6 +284,42 @@ std::vector<HostFactors> read_host(const Stack& stack, Apply apply, std::string_
+@@ -264,6 +285,68 @@ std::vector<HostFactors> read_host(const Stack& stack, Apply apply, std::string_
    return out;
  }
  
++namespace {
++
++float bf16_round(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
++
++}
++
++void fold_host(float* w, int rows, int cols, std::span<const HostFactors> factors) {
++  for (const HostFactors& f : factors) {
++    const int eff_rows = f.out_rows > 0 ? f.out_rows : rows;
++    float* dst = w + std::size_t(f.row_offset) * std::size_t(cols);
++    std::vector<float> a(std::size_t(f.rank) * std::size_t(cols)), sum(cols, 0.f);
++    for (std::size_t i = 0; i < a.size(); ++i) a[i] = __bfloat162float(f.a[i]);
++    for (int r = 0; r < eff_rows; ++r) {
++      std::fill(sum.begin(), sum.end(), 0.f);
++      for (int k = 0; k < f.rank; ++k) {
++        const float up = __bfloat162float(f.b[std::size_t(r) * std::size_t(f.rank) + std::size_t(k)]);
++        for (int c = 0; c < cols; ++c) sum[c] = std::fma(up, a[std::size_t(k) * std::size_t(cols) + std::size_t(c)], sum[c]);
++      }
++      for (int c = 0; c < cols; ++c) {
++        float& value = dst[std::size_t(r) * std::size_t(cols) + std::size_t(c)];
++        value = bf16_round(bf16_round(value) + bf16_round(f.scale * bf16_round(sum[c])));
++      }
++    }
++  }
++}
++
 +namespace {
 +
 +// Resolve a target key the way for_each_factor does: exact, then "diffusion_model."-prefixed.
@@ -507,7 +641,7 @@ index 43f379b..a0edbbf 100644
    static constexpr std::pair<const char*, int> k_kinds[4] = {
        {"attn.qkv_proj", hidden},
 diff --git a/native/src/models/h3/dit.h b/native/src/models/h3/dit.h
-index f6635b7..6fc50bb 100644
+index f6635b7..5f99e05 100644
 --- a/native/src/models/h3/dit.h
 +++ b/native/src/models/h3/dit.h
 @@ -3,6 +3,7 @@
@@ -538,8 +672,30 @@ index f6635b7..6fc50bb 100644
  std::vector<hessian::LayerSpec> default_dit_layers(int blocks = block_count);
  
  using CalibrateProgress = std::function<void(int done, int total, double elapsed_ms, std::string_view key)>;
+@@ -258,6 +272,21 @@ void export_self_contained_nvfp4(const std::filesystem::path& checkpoint, const
+ 
+ void attach_branches(Model& model, const lora::Stack& stack, cudaStream_t stream);
+ 
++// The adaln_proj weights and biases with a stack's factors and diff_b folded in, blocks first and
++// the head last. attach_branches() covers the ordinary linears only; the 51 adaln projections are
++// otherwise folded by load() alone.
++struct AdalnRefold {
++  std::vector<std::vector<__nv_bfloat16>> weights;
++  std::vector<std::vector<float>> biases;
++  int folded = 0;
++};
++
++// Host only, so a bad LoRA fails before a loaded weight changes.
++AdalnRefold fold_adaln(Model& model, const lora::Stack& stack, const std::filesystem::path& checkpoint,
++                       const std::filesystem::path& overlay);
++// To the device while a block is resident, otherwise into the host shadow the stream ring reads.
++void write_adaln(Model& model, const AdalnRefold& refold, cudaStream_t stream);
++
+ void prepare(Model& model, const Request& request, const plan::Settings& attention, std::size_t stage_bytes,
+              cudaStream_t stream = nullptr);
+ 
 diff --git a/native/src/models/h3/dit_weights.cpp b/native/src/models/h3/dit_weights.cpp
-index a21d10b..cee614e 100644
+index a21d10b..0fedd46 100644
 --- a/native/src/models/h3/dit_weights.cpp
 +++ b/native/src/models/h3/dit_weights.cpp
 @@ -323,11 +323,73 @@ void drain_uploader(const Load& l) {
@@ -595,7 +751,7 @@ index a21d10b..cee614e 100644
 +  const std::vector<lora::Factors> factors = lora::read_factors(l.stack, apply, key, dev_f, l.stream);
 +  lora::fold(static_cast<float*>(dev_w), int(rows), int(cols), factors, l.stream);
 +  CUDA_CHECK(cudaMemcpyAsync(values.data(), dev_w, count * sizeof(float), cudaMemcpyDeviceToHost, l.stream));
-+  CUDA_CHECK(cudaStreamSynchronize(l.stream));
++  gpu::sync_download(l.stream);
 +  for (std::size_t i = 0; i < count; ++i) host[i] = __float2bfloat16_rn(values[i]);
 +  void* to = l.alloc(count * sizeof(__nv_bfloat16));
 +  upload(l, to, host.data(), count * sizeof(__nv_bfloat16));
@@ -616,14 +772,20 @@ index a21d10b..cee614e 100644
    for (std::int64_t i = 0; i < count; ++i) values[i] = __bfloat162float(__float2bfloat16_rn(values[i]));
    void* to = l.alloc(static_cast<std::size_t>(count) * sizeof(float));
    upload(l, to, values.data(), static_cast<std::size_t>(count) * sizeof(float));
-@@ -420,6 +482,38 @@ std::size_t block_header_bytes() {
-   return off;
+@@ -408,14 +470,34 @@ Bf16Materialized materialize_bf16_linear(const Load& l, const lora::Linear& lin,
+   return {Bf16Source::dev_stage, {}, dev_out.codes, bytes};
  }
  
+-std::size_t block_header_bytes() {
 +std::size_t block_header_bytes(const lora::Stack& stack, int i) {
 +  using bf16 = __nv_bfloat16;
-+  std::size_t off = 0;
-+  auto add = [&](std::size_t b) { off = round_up(off, std::size_t(256)) + b; };
+   std::size_t off = 0;
+   auto add = [&](std::size_t b) { off = round_up(off, std::size_t(256)) + b; };
+-  add(std::size_t(hidden) * sizeof(__nv_bfloat16));
+-  add(std::size_t(hidden) * sizeof(__nv_bfloat16));
+-  add(std::size_t(head_dim) * sizeof(__nv_bfloat16));
+-  add(std::size_t(head_dim) * sizeof(__nv_bfloat16));
+-  add(std::size_t(k_adaln_rows) * curve_dim * sizeof(__nv_bfloat16));
 +  add(std::size_t(hidden) * sizeof(bf16));
 +  add(std::size_t(hidden) * sizeof(bf16));
 +  add(std::size_t(head_dim) * sizeof(bf16));
@@ -648,14 +810,10 @@ index a21d10b..cee614e 100644
 +    add(fbytes);
 +    add(count * sizeof(bf16));
 +  }
-+  add(std::size_t(k_adaln_rows) * sizeof(float));
-+  return off;
-+}
-+
- void load_block_header(const Load& l, int i, Block& block) {
-   using bf16 = __nv_bfloat16;
-   const std::string at = "blocks." + std::to_string(i) + ".";
-@@ -427,7 +521,7 @@ void load_block_header(const Load& l, int i, Block& block) {
+   add(std::size_t(k_adaln_rows) * sizeof(float));
+   return off;
+ }
+@@ -427,7 +509,7 @@ void load_block_header(const Load& l, int i, Block& block) {
    block.norm2 = upload<bf16>(l, at + "norm2.weight", {hidden});
    block.q_norm = upload<bf16>(l, at + "attn.q_norm.weight", {head_dim});
    block.k_norm = upload<bf16>(l, at + "attn.k_norm.weight", {head_dim});
@@ -664,7 +822,7 @@ index a21d10b..cee614e 100644
    block.adaln_bias = upload_adaln_bias(l, at + "adaln_proj.linear.bias", k_adaln_rows);
  }
  
-@@ -626,7 +720,7 @@ void load_non_block_weights(const Safetensors& file, const detail::Load& l, Weig
+@@ -626,7 +708,7 @@ void load_non_block_weights(const Safetensors& file, const detail::Load& l, Weig
      w.audio_patch_bias = detail::upload<float>(l, "audio_patch_proj.bias", {hidden});
    }
    w.head_norm = detail::upload<bf16>(l, "final_layer.norm.weight", {hidden});
@@ -673,21 +831,116 @@ index a21d10b..cee614e 100644
    w.head_adaln_bias = detail::upload_adaln_bias(l, "final_layer.adaln_proj.linear.bias", 2 * hidden);
    if (w.pdd_steps <= 1) {
      w.video_head = detail::upload<bf16>(l, "final_layer.video_out.weight", {video_in, hidden});
+@@ -702,6 +784,13 @@ ResidencyPlan plan_dit_residency(const Model& model, const detail::Load& l, cons
+       plan.ref_out_bytes = std::max(plan.ref_out_bytes, linear::weight_bytes(Format::bf16, linear.rows, linear.cols));
+     }
+   }
++  // upload_adaln_weight() folds on the device whatever the LoRA's mode; on the host-direct path that
++  // fold would be handed a host pointer.
++  for (int i = 0; i < block_count && !plan.blk_needs_fold_or_convert; ++i) {
++    const std::string key = "diffusion_model.blocks." + std::to_string(i) + ".adaln_proj.linear";
++    plan.blk_needs_fold_or_convert =
++        lora::factor_bytes(stack, lora::Apply::fold, key) > 0 || lora::factor_bytes(stack, lora::Apply::branch, key) > 0;
++  }
+   return plan;
+ }
+ 
+@@ -884,4 +973,79 @@ void attach_branches(Model& model, const lora::Stack& stack, cudaStream_t stream
+   }
+ }
+ 
++namespace {
++
++float bf16_round(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
++
++// A streamed block is uploaded from the host shadow, so that is where its weight has to change. The
++// pieces' offsets are relative to the requested range (Heap::sources).
++void write_weight(const Heap& heap, const void* dst, const void* src, std::size_t bytes, bool resident, cudaStream_t stream) {
++  if (resident) {
++    CUDA_CHECK(cudaMemcpyAsync(const_cast<void*>(dst), src, bytes, cudaMemcpyHostToDevice, stream));
++    return;
++  }
++  const std::size_t offset = reinterpret_cast<std::uintptr_t>(dst) - heap.base_address();
++  const auto* from = static_cast<const std::byte*>(src);
++  for (const Copy& copy : heap.host_copies(offset, bytes))
++    std::memcpy(const_cast<std::byte*>(copy.host), from + copy.offset, copy.bytes);
++}
++
++}
++
++AdalnRefold fold_adaln(Model& model, const lora::Stack& stack, const std::filesystem::path& checkpoint,
++                       const std::filesystem::path& overlay) {
++  auto owner = std::make_shared<Safetensors>(checkpoint);
++  std::optional<Safetensors> overlay_owner;
++  const detail::Load l = detail::make_load(checkpoint, *owner, stack, model.heap, nullptr, overlay, overlay_owner);
++
++  // Blocks first, the head last: write_adaln relies on the order.
++  std::vector<std::int64_t> rows(block_count, detail::k_adaln_rows);
++  rows.push_back(2 * hidden);
++  AdalnRefold refold;
++  refold.weights.resize(rows.size()), refold.biases.resize(rows.size());
++  for (std::size_t i = 0; i < rows.size(); ++i) {
++    const std::string at = i < std::size_t(block_count) ? "blocks." + std::to_string(i) + "." : std::string("final_layer.");
++    const std::size_t count = std::size_t(rows[i]) * curve_dim;
++    const detail::ResolvedTensor rw = detail::resolve_tensor(l, at + "adaln_proj.linear.weight");
++    ::h3::expect_float(*rw.file, rw.name, {rows[i], curve_dim});
++    refold.weights[i].resize(count);
++    read_into(*rw.file, rw.name, refold.weights[i].data(), count);
++    std::vector<float> values(count);
++    for (std::size_t k = 0; k < count; ++k) values[k] = __bfloat162float(refold.weights[i][k]);
++
++    const std::string key = "diffusion_model." + at + "adaln_proj.linear";
++    std::vector<lora::HostFactors> factors = lora::read_host(stack, lora::Apply::fold, key);
++    if (factors.empty()) factors = lora::read_host(stack, lora::Apply::branch, key);
++    lora::fold_host(values.data(), int(rows[i]), curve_dim, factors);
++    refold.folded += factors.empty() ? 0 : 1;
++    for (std::size_t k = 0; k < count; ++k) refold.weights[i][k] = __float2bfloat16_rn(values[k]);
++
++    const detail::ResolvedTensor rb = detail::resolve_tensor(l, at + "adaln_proj.linear.bias");
++    ::h3::expect_float(*rb.file, rb.name, {rows[i]});
++    refold.biases[i].resize(std::size_t(rows[i]));
++    read_into(*rb.file, rb.name, refold.biases[i].data(), std::size_t(rows[i]));
++    if (!stack.diff_b.empty()) lora::apply_diff_b(stack, key, refold.biases[i].data(), int(rows[i]));
++    for (float& v : refold.biases[i]) v = bf16_round(v);
++  }
++  return refold;
++}
++
++void write_adaln(Model& model, const AdalnRefold& refold, cudaStream_t stream) {
++  using bf16 = __nv_bfloat16;
++  const Weights& w = model.weights;
++  const auto write = [&](const void* weight, const void* bias, std::size_t index, bool resident) {
++    write_weight(model.heap, weight, refold.weights[index].data(), refold.weights[index].size() * sizeof(bf16), resident, stream);
++    write_weight(model.heap, bias, refold.biases[index].data(), refold.biases[index].size() * sizeof(float), resident, stream);
++  };
++  // A block is resident only when all of it is mapped; a streamed block is uploaded from the shadow
++  // even while its first chunk is still mapped.
++  for (int i = 0; i < block_count; ++i)
++    write(w.blocks[i].adaln, w.blocks[i].adaln_bias, std::size_t(i),
++          w.block_offset[i] + w.block_bytes[i] <= model.heap.mapped());
++  write(w.head_adaln, w.head_adaln_bias, block_count, w.non_block_bytes <= model.heap.mapped());
++  gpu::sync_setup(stream);
++  // The mapped weights changed after whatever snapshot the heap holds was taken.
++  model.heap.invalidate_host();
++}
++
+ }
 diff --git a/native/src/models/h3/dit_weights_internal.h b/native/src/models/h3/dit_weights_internal.h
-index dbb1f46..e236945 100644
+index dbb1f46..f1fe72c 100644
 --- a/native/src/models/h3/dit_weights_internal.h
 +++ b/native/src/models/h3/dit_weights_internal.h
-@@ -136,6 +136,9 @@ struct Bf16Materialized {
+@@ -135,7 +135,9 @@ struct Bf16Materialized {
+ };
  Bf16Materialized materialize_bf16_linear(const Load& l, const lora::Linear& lin, void* d_out,
                                           __nv_bfloat16* host_dst, std::vector<__nv_bfloat16>& host_tmp);
- std::size_t block_header_bytes();
+-std::size_t block_header_bytes();
 +// Same, for block i under a LoRA stack: the adaln weight needs three in-block allocations when a
 +// LoRA supplies factors for it, so the staged-block size depends on the stack.
 +std::size_t block_header_bytes(const lora::Stack& stack, int i);
  void load_block_header(const Load& l, int i, Block& block);
  void finish_block(Model& model, Load& l, int i, std::byte* stage_buf);
  int pick_resident_blocks(std::size_t effective_budget_bytes, std::size_t non_block_bytes,
-@@ -148,7 +151,12 @@ int load_dit_blocks(Model& model, Load& l, Heap& scratch, std::size_t effective_
+@@ -148,7 +150,12 @@ int load_dit_blocks(Model& model, Load& l, Heap& scratch, std::size_t effective_
                      OnBlockFn&& on_block_fn, bool host_direct_non_resident = false) {
    Weights& w = model.weights;
    const std::size_t gran = model.heap.granularity();
@@ -759,10 +1012,55 @@ index af95242..a9a4560 100644
  
  bool is_dit_overlay_tensor_name(std::string_view name) noexcept {
 diff --git a/native/src/models/h3/options.cpp b/native/src/models/h3/options.cpp
-index 4d23d35..a330d6f 100644
+index 4d23d35..0708f91 100644
 --- a/native/src/models/h3/options.cpp
 +++ b/native/src/models/h3/options.cpp
-@@ -297,6 +297,13 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
+@@ -38,8 +38,20 @@ struct ParseState {
+   bool has_loras = false;
+   bool has_knots = false;
+   bool has_refmods = false;
++  bool has_upscaling_loras = false;
+ };
+ 
++lora::File parse_lora_file(std::string_view key, std::string_view value) {
++  const std::size_t sep = value.find_last_of("/\\");
++  const std::size_t base_start = (sep == std::string_view::npos) ? 0 : sep + 1;
++  const std::vector<std::string_view> tail = split(value.substr(base_start), ':');
++  if (tail[0].empty() || tail.size() > 3) fail(key, value, "wanted file[:strength[:fold|branch]]");
++  lora::File file{.path = std::filesystem::path(value.substr(0, base_start + tail[0].size()))};
++  if (tail.size() > 1 && !tail[1].empty()) file.strength = number<float>(key, value, tail[1]);
++  if (tail.size() > 2) file.apply = named(key, value, lora::apply_names, tail[2]);
++  return file;
++}
++
+ int parse_nonneg_int(std::string_view key, std::string_view value) {
+   const std::string low = ascii_lower(value);
+   if (low == "auto" || low == "off") return 0;
+@@ -261,6 +273,23 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
+     if ((sv != options.pack.shift_video || sa != options.pack.shift_audio) && !state.has_knots)
+       options.pack.knots.clear();
+     options.pack.shift_video = sv, options.pack.shift_audio = sa;
++  } else if (key == "upscaling-size") {
++    const std::string low = ascii_lower(value);
++    const std::vector<std::string_view> parts = split(low, 'x');
++    if (parts.size() != 2) fail(key, value, "wanted <width>x<height>");
++    const int width = number<int>(key, value, parts[0]), height = number<int>(key, value, parts[1]);
++    if (width <= 0 || height <= 0 || width % 32 || height % 32) fail(key, value, "must be a positive multiple of 32");
++    options.upscaling_width = width, options.upscaling_height = height;
++  } else if (key == "upscaling-knots") {
++    options.upscaling_knots = parse_knots(key, value);
++  } else if (key == "upscaling-lora") {
++    if (!state.has_upscaling_loras) options.upscaling_loras.clear();
++    state.has_upscaling_loras = true, options.has_explicit_upscaling_loras = true;
++    if (value != "none" && value != "off") options.upscaling_loras.push_back(parse_lora_file(key, value));
++  } else if (key == "upscaling-cfg") {
++    const float cfg = number<float>(key, value, value);
++    if (cfg < 0.f) fail(key, value, "must be 0 or more");
++    options.upscaling_cfg = cfg;
+   } else if (key == "guide-megapixels") {
+     options.pack.guide_megapixels = positive<double>(key, value, value);
+     options.pack.has_explicit_guide_megapixels = true;
+@@ -297,6 +326,13 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
      options.pack.keyframe_until = ku;
    } else if (key == "canvas") {
      set_opt_path(options.canvas, key, value);
@@ -777,17 +1075,17 @@ index 4d23d35..a330d6f 100644
      options.mask = engine::inpaint::parse_mask_spec(key, value);
    } else if (key == "denoise") {
 diff --git a/native/src/models/h3/options.h b/native/src/models/h3/options.h
-index 1993f27..b1fe1d0 100644
+index 1993f27..1e2b5b7 100644
 --- a/native/src/models/h3/options.h
 +++ b/native/src/models/h3/options.h
-@@ -52,6 +52,18 @@ struct Options : engine::Options {
+@@ -52,6 +52,26 @@ struct Options : engine::Options {
    std::filesystem::path first_frame;
    std::filesystem::path last_frame;
    std::filesystem::path canvas;
 +  // A canvas latent from a previous render, as safetensors. When set, the engine pins it
 +  // directly and skips encode_canvas() entirely — that removes a whole VAE round trip per
 +  // chain link, which is the loss that compounds and darkens a long motion-context chain
-+  // (measured here: -8 luma per link, uniform across R/G/B, while the source stayed flat).
++  // (measured: -8 luma per link, uniform across R/G/B, while the source stayed flat).
 +  // Geometry must be explicit (width/height/frames) because the canvas video no longer supplies it.
 +  std::filesystem::path canvas_latent;
 +  // How hard the pinned canvas rows are enforced. 1.0 reproduces them exactly, which also
@@ -796,11 +1094,19 @@ index 1993f27..b1fe1d0 100644
 +  // match, so the model REGENERATES the region guided by the previous clip instead of
 +  // duplicating it. Keep at 1.0 unless a chain is drifting.
 +  float canvas_strength = 1.f;
++  // Second pass: the first pass's latent is upscaled to upscaling_width x upscaling_height and sampled with
++  // upscaling_knots. A zero size is one pass.
++  int upscaling_width = 0, upscaling_height = 0;
++  std::vector<float> upscaling_knots;
++  // Pass-2 LoRAs. While has_explicit_upscaling_loras is false the pass-1 list is used.
++  std::vector<lora::File> upscaling_loras;
++  bool has_explicit_upscaling_loras = false;
++  float upscaling_cfg = 1.f;
    engine::MaskSpec mask;
    bool has_explicit_audio_mode = false;
    bool has_explicit_knots = false;
 diff --git a/native/src/models/h3/pack.cpp b/native/src/models/h3/pack.cpp
-index 175b883..d3df498 100644
+index 175b883..79e7cd1 100644
 --- a/native/src/models/h3/pack.cpp
 +++ b/native/src/models/h3/pack.cpp
 @@ -532,7 +532,8 @@ h3_inputs inputs_with_keyframe_canvas(const h3_inputs& inputs, const Encoded& e)
@@ -834,7 +1140,21 @@ index 175b883..d3df498 100644
    } else {
      r.clean_video.assign(video_floats, 0.f);
    }
-@@ -653,7 +668,7 @@ model::Request pack(const Encoded& e, const h3_inputs& inputs, const PackSetting
+@@ -582,8 +597,11 @@ void init_request_noise(model::Request& r, const Encoded& e, const Geometry& g,
+ }
+ 
+ model::Request pack(const Encoded& e, const h3_inputs& inputs, const PackSettings& settings) {
+-  const h3_inputs eff_inputs = inputs_with_keyframe_canvas(inputs, e);
+-  const Geometry g = geometry(eff_inputs, effective_pack_settings(settings, e.refmods));
++  return pack(e, geometry(inputs_with_keyframe_canvas(inputs, e), effective_pack_settings(settings, e.refmods)), inputs,
++              settings);
++}
++
++model::Request pack(const Encoded& e, const Geometry& g, const h3_inputs& inputs, const PackSettings& settings) {
+   check_pieces(e, g, settings.audio_mode);
+   check_knots(settings.knots, "pack");
+ 
+@@ -653,7 +671,7 @@ model::Request pack(const Encoded& e, const h3_inputs& inputs, const PackSetting
      r.keyframe_until = settings.keyframe_until;
      r.cond_video_no_kf_rows = r.layout.rows - r.layout_no_kf.rows;
    }
@@ -843,7 +1163,7 @@ index 175b883..d3df498 100644
    return r;
  }
  
-@@ -1008,7 +1023,7 @@ WindowPackContext pack_windows(const Encoded& e, const h3_inputs& inputs, const
+@@ -1008,7 +1026,7 @@ WindowPackContext pack_windows(const Encoded& e, const h3_inputs& inputs, const
      ctx.windows.push_back(std::move(pw));
    }
  
@@ -852,8 +1172,115 @@ index 175b883..d3df498 100644
    return ctx;
  }
  
+@@ -1049,6 +1067,81 @@ layout::Layout build_uncond_layout(const layout::Layout& cond_layout, const Prom
+   return layout::regroup(segments, positions, prompt_neg.tags);
+ }
+ 
++namespace {
++
++struct BislerpAxis {
++  std::vector<int> lo, hi;
++  std::vector<float> ratio;
++};
++
++// torch.interpolate's bilinear source coordinate (align_corners=False), clamped like the kernel does.
++BislerpAxis bislerp_axis(int old_n, int new_n) {
++  BislerpAxis a;
++  for (int j = 0; j < new_n; ++j) {
++    const float src = std::max(0.f, (float(j) + 0.5f) * (float(old_n) / float(new_n)) - 0.5f);
++    const int lo = int(src);
++    a.lo.push_back(lo), a.hi.push_back(std::min(lo + 1, old_n - 1)), a.ratio.push_back(src - float(lo));
++  }
++  return a;
++}
++
++// The slerp of comfy.utils.bislerp: a great-arc blend of the two channel vectors, scaled by the lerp
++// of their norms. Near-parallel vectors take the first; polar opposites fall back to a plain lerp.
++void slerp(const float* b1, const float* b2, float r, float* res) {
++  float n1 = 0.f, n2 = 0.f, dot = 0.f;
++  for (int c = 0; c < latent_channels; ++c) n1 += b1[c] * b1[c], n2 += b2[c] * b2[c];
++  n1 = std::sqrt(n1), n2 = std::sqrt(n2);
++  float u1[latent_channels], u2[latent_channels];
++  for (int c = 0; c < latent_channels; ++c) {
++    u1[c] = n1 == 0.f ? 0.f : b1[c] / n1, u2[c] = n2 == 0.f ? 0.f : b2[c] / n2;
++    dot += u1[c] * u2[c];
++  }
++  if (dot > 1.f - 1e-5f) {
++    std::copy_n(b1, latent_channels, res);
++    return;
++  }
++  const float omega = std::acos(dot), so = std::sin(omega);
++  const float w1 = std::sin((1.f - r) * omega) / so, w2 = std::sin(r * omega) / so;
++  const float norm = n1 * (1.f - r) + n2 * r;
++  for (int c = 0; c < latent_channels; ++c)
++    res[c] = dot < 1e-5f - 1.f ? b1[c] * (1.f - r) + b2[c] * r : (w1 * u1[c] + w2 * u2[c]) * norm;
++}
++
++}
++
++std::vector<float> upscale_bislerp(std::span<const float> latent, int t, int h, int w, int out_h, int out_w) {
++  const std::size_t plane = std::size_t(h) * std::size_t(w), out_plane = std::size_t(out_h) * std::size_t(out_w);
++  if (out_h <= 0 || out_w <= 0 || latent.size() != std::size_t(latent_channels) * std::size_t(t) * plane)
++    fail("upscale_bislerp: the latent is not [24, t, h, w] or the output size is not positive");
++  std::vector<float> out(std::size_t(latent_channels) * std::size_t(t) * out_plane);
++  if (out_h == h && out_w == w) {
++    std::copy(latent.begin(), latent.end(), out.begin());
++    return out;
++  }
++  const BislerpAxis ax = bislerp_axis(w, out_w), ay = bislerp_axis(h, out_h);
++  // [y][x][c]: each slerp reads its channel vector contiguous.
++  std::vector<float> wide(std::size_t(h) * std::size_t(out_w) * latent_channels), v1(latent_channels), v2(latent_channels);
++  const auto at = [&](int c, int k, int y, int x) {
++    return latent[(std::size_t(c) * std::size_t(t) + std::size_t(k)) * plane + std::size_t(y) * std::size_t(w) + std::size_t(x)];
++  };
++  for (int k = 0; k < t; ++k) {
++    for (int y = 0; y < h; ++y)
++      for (int x = 0; x < out_w; ++x) {
++        for (int c = 0; c < latent_channels; ++c) v1[c] = at(c, k, y, ax.lo[x]), v2[c] = at(c, k, y, ax.hi[x]);
++        slerp(v1.data(), v2.data(), ax.ratio[x], &wide[(std::size_t(y) * std::size_t(out_w) + std::size_t(x)) * latent_channels]);
++      }
++    for (int y = 0; y < out_h; ++y)
++      for (int x = 0; x < out_w; ++x) {
++        const std::size_t col = std::size_t(x) * latent_channels;
++        slerp(&wide[std::size_t(ay.lo[y]) * std::size_t(out_w) * latent_channels + col],
++              &wide[std::size_t(ay.hi[y]) * std::size_t(out_w) * latent_channels + col], ay.ratio[y], v1.data());
++        for (int c = 0; c < latent_channels; ++c)
++          out[(std::size_t(c) * std::size_t(t) + std::size_t(k)) * out_plane + std::size_t(y) * std::size_t(out_w) + std::size_t(x)] = v1[c];
++      }
++  }
++  return out;
++}
++
+ std::vector<float> piflow_sigmas(int steps, float shift_video, float max_raw_t,
+                                  float final_step_size_scale, float min_raw_t) {
+   if (steps < 1) fail("piflow_sigmas: steps must be at least 1");
+diff --git a/native/src/models/h3/pack.h b/native/src/models/h3/pack.h
+index a523336..9360084 100644
+--- a/native/src/models/h3/pack.h
++++ b/native/src/models/h3/pack.h
+@@ -4,6 +4,7 @@
+ #include "models/h3/dit_sampler.h"
+ 
+ #include <cstddef>
++#include <span>
+ #include <vector>
+ 
+ namespace h3::engine {
+@@ -81,4 +82,12 @@ WindowPackContext pack_windows(const Encoded& encoded, const h3_inputs& inputs,
+ 
+ layout::Layout build_uncond_layout(const layout::Layout& cond_layout, const Prompt& prompt_neg);
+ 
++// Same, with the geometry supplied: a second pass reuses the first pass's sheets and guides, which
++// geometry() would otherwise resize against the new output size.
++model::Request pack(const Encoded& encoded, const Geometry& geometry, const h3_inputs& inputs,
++                    const PackSettings& settings);
++
++// ComfyUI's comfy.utils.bislerp on a [latent_channels, t, h, w] latent.
++std::vector<float> upscale_bislerp(std::span<const float> latent, int t, int h, int w, int out_h, int out_w);
++
+ }
 diff --git a/native/src/models/h3/pipeline.cpp b/native/src/models/h3/pipeline.cpp
-index 205a42e..b065b4d 100644
+index 205a42e..7858c8a 100644
 --- a/native/src/models/h3/pipeline.cpp
 +++ b/native/src/models/h3/pipeline.cpp
 @@ -7,6 +7,7 @@
@@ -864,7 +1291,38 @@ index 205a42e..b065b4d 100644
  #include "engine/banner.h"
  #include "engine/inpaint.h"
  #include "engine/media.h"
-@@ -356,6 +357,10 @@ struct RenderState {
+@@ -267,9 +268,12 @@ model::Options resolve_h3_options(model::Options options) {
+                               : parse::resolve_model(options.dwd_adapter, "loras", roots, "dwd_adapter");
+   }
+   for (lora::File& file : options.loras) file.path = parse::resolve_model(file.path, "loras", roots, "lora");
++  for (lora::File& file : options.upscaling_loras) file.path = parse::resolve_model(file.path, "loras", roots, "lora");
+   for (refmod::Spec& rm : options.refmods) rm.path = refmod::resolve_path(rm.path.string(), roots);
+   if (!options.codec_opsd.lora.empty())
+     options.codec_opsd.lora = parse::resolve_model(options.codec_opsd.lora, "loras", roots, "ref_lora");
++  if (options.upscaling_width > 0 && options.upscaling_knots.size() < 2)
++    throw std::runtime_error("upscaling-size needs upscaling-knots, the second pass's sigmas");
+   build_default_knots(options);
+   return options;
+ }
+@@ -340,6 +344,17 @@ struct ProgressRelay {
+   }
+ };
+ 
++struct ConditioningResult {
++  const engine::Encoded* cached_encoded = nullptr;
++  std::optional<engine::Encoded> cfg_encoded;
++  std::optional<engine::GazeSet> gazes;
++  double gaze_ms = 0.0;
++  bool has_guide = false;
++  bool is_pcrg = false;
++
++  const engine::Encoded& source() const { return cfg_encoded ? *cfg_encoded : *cached_encoded; }
++};
++
+ struct RenderState {
+   h3_inputs eff{};
+   std::vector<h3_video> eff_guides;
+@@ -356,6 +371,10 @@ struct RenderState {
    engine::Picture last_frame_pic;
    engine::KeyframeInputs keyframes;
    bool has_canvas = false;
@@ -875,7 +1333,69 @@ index 205a42e..b065b4d 100644
    engine::inpaint::CropPlan crop_plan;
    std::vector<std::uint8_t> canvas_orig_rgb;
    std::vector<float> canvas_orig_mask;
-@@ -499,6 +504,15 @@ std::vector<engine::RefModBlock> load_refmod_blocks(std::span<const refmod::Spec
+@@ -367,21 +386,16 @@ struct RenderState {
+   std::string name = "render";
+   double prompt_ms = 0, sheet_ms = 0, guide_ms = 0, sound_ms = 0, keyframe_ms = 0;
+   std::size_t dit_peak_bytes = 0;
+-};
+-
+-struct ConditioningResult {
+-  const engine::Encoded* cached_encoded = nullptr;
+-  std::optional<engine::Encoded> cfg_encoded;
+-  std::optional<engine::GazeSet> gazes;
+-  double gaze_ms = 0.0;
+-  bool has_guide = false;
+-  bool is_pcrg = false;
+-
+-  const engine::Encoded& source() const { return cfg_encoded ? *cfg_encoded : *cached_encoded; }
++  bool refining = false;
++  ConditioningResult cond;
++  // While refining: the conditioning pass 1 packed from, pruned and augmented included.
++  std::optional<engine::Encoded> packed;
++  model::Progress progress;
+ };
+ 
+ void strip_audio(RenderState& s) {
+   s.eff.audio = nullptr, s.eff.audio_samples = s.eff.audio_rate = s.eff.audio_channels = 0;
++  s.eff.audios = nullptr, s.eff.audio_count = 0;
+   if (s.eff.guide_count > 0 && s.eff.guides) {
+     s.eff_guides.assign(s.eff.guides, s.eff.guides + s.eff.guide_count);
+     for (h3_video& v : s.eff_guides)
+@@ -418,7 +432,7 @@ void apply_ref_mask_override(engine::Guide& g0, const fs::path& mask_path, int g
+ }
+ 
+ model::Request pack_with_pcrg(const engine::Encoded& encoded, const h3_inputs& eff, const engine::Geometry& geometry,
+-                              const model::Options& options) {
++                              const model::Options& options, std::optional<engine::Encoded>* packed) {
+   engine::Encoded pruned = encoded;
+   engine::Guide& g0 = pruned.guides.at(0);
+   const int ph = g0.h / 2, pw = g0.w / 2, cells = ph * pw;
+@@ -445,6 +459,7 @@ model::Request pack_with_pcrg(const engine::Encoded& encoded, const h3_inputs& e
+     std::copy(asgn.cache_mask.begin(), asgn.cache_mask.end(), g0.cache.begin() + std::size_t(tf) * cells);
+   }
+   apply_ref_mask_override(g0, options.codec_opsd.ref_mask, geometry.guides[0].frames, true);
++  if (packed) packed->emplace(pruned);
+   model::Request req = engine::pack(pruned, eff, options.pack);
+   log("pcrg", std::format("grid={}x{} rho={:.2f} sigma={:.2f} keep={} ({:.1f}%) cache={} ({:.1f}%) prune={} ({:.1f}%) rows={} reusable_begin={}",
+                           ph, pw, rho, sigma, asgn.keep_count, 100.0 * asgn.keep_count / cells,
+@@ -455,7 +470,7 @@ model::Request pack_with_pcrg(const engine::Encoded& encoded, const h3_inputs& e
+ 
+ model::Request pack_with_codec_gaze(const engine::Encoded& encoded, const engine::GazeSet& gazes, double gaze_ms,
+                                     const h3_inputs& eff, const engine::Geometry& geometry,
+-                                    const model::Options& options) {
++                                    const model::Options& options, std::optional<engine::Encoded>* packed) {
+   engine::Encoded pruned = encoded;
+   if (pruned.sheets.empty()) {
+     if (!gazes.sheets.empty()) pruned.sheet.keep = gazes.sheets[0].keep;
+@@ -467,6 +482,7 @@ model::Request pack_with_codec_gaze(const engine::Encoded& encoded, const engine
+     pruned.guides[i].keep = gazes.guides[i].keep;
+   if (pruned.guides.size() == 1)
+     apply_ref_mask_override(pruned.guides[0], options.codec_opsd.ref_mask, geometry.guides[0].frames, false);
++  if (packed) packed->emplace(pruned);
+   model::Request req = engine::pack(pruned, eff, options.pack);
+   int sh_kept = 0, sh_tot = 0, gd_kept = 0, gd_tot = 0;
+   for (const engine::Gaze& gz : gazes.sheets) sh_kept += gz.kept_count(), sh_tot += gz.total_count();
+@@ -499,6 +515,15 @@ std::vector<engine::RefModBlock> load_refmod_blocks(std::span<const refmod::Spec
    return blocks;
  }
  
@@ -891,17 +1411,95 @@ index 205a42e..b065b4d 100644
  bool has_any_key(const Safetensors& st, std::initializer_list<std::string_view> keys) {
    return std::any_of(keys.begin(), keys.end(), [&](std::string_view k) { return st.has(k); });
  }
-@@ -585,7 +599,8 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -548,8 +573,7 @@ class H3Pipeline final : public engine::Pipeline {
+     const bool is_reload =
+         first_configure ||
+         model::needs_weight_reload(is_ready_, options_, next, model_.profile.precision, profile.precision, cur_eff, next_eff);
+-    const bool is_rebranch = !first_configure &&
+-                             !same_loras(loras_with(next_eff, lora::Apply::branch), loras_with(cur_eff, lora::Apply::branch));
++    const bool is_rebranch = !first_configure && !same_loras(next_eff, active_loras_);
+     const bool is_replan = first_configure || !(effective_attention(next) == effective_attention(options_));
+     const bool is_recodecs = !first_configure && !same_codecs(next, options_);
+     const bool is_preload_changed = !first_configure && (next.is_preload_codecs != options_.is_preload_codecs);
+@@ -562,7 +586,7 @@ class H3Pipeline final : public engine::Pipeline {
+     const model::Options before = options_;
+     const gpu::Profile prev_profile = model_.profile;
+     const std::string prev_gpu = gpu_name_;
+-    bool replaced_plan = false, started_rebranch = false;
++    bool replaced_plan = false;
+ 
+     try {
+       gpu_name_ = short_gpu_name(next.device);
+@@ -585,9 +609,9 @@ class H3Pipeline final : public engine::Pipeline {
          load_weights(stream, fn, ctx);
        } else {
          if (is_rebranch) {
 -          const lora::Stack stack = lora::open(next_eff, model::linears(), model::lora_policy());
+-          started_rebranch = true;
+-          model::attach_branches(model_, stack, stream);
 +          const lora::Stack stack =
 +              lora::open(next_eff, model::all_lora_linears(adaln_in_of(next.checkpoint)), model::lora_policy());
-           started_rebranch = true;
-           model::attach_branches(model_, stack, stream);
++          rebranch(next_eff, stack, stream);
          }
-@@ -885,7 +900,8 @@ class H3Pipeline final : public engine::Pipeline {
+         if (is_ref_lora_changed) load_ref_lora();
+         if (is_recache) cache_ = make_cache(stream);
+@@ -610,9 +634,6 @@ class H3Pipeline final : public engine::Pipeline {
+       gpu_name_ = prev_gpu;
+       if (is_reload || device_changed) {
+         release_resources(stream);
+-      } else if (started_rebranch) {
+-        clear_branches(model_);
+-        if (!loras_with(cur_eff, lora::Apply::branch).empty()) is_ready_ = false;
+       }
+       try {
+         if (!first_configure && (is_reload || replaced_plan) && !device_changed) {
+@@ -661,22 +682,40 @@ class H3Pipeline final : public engine::Pipeline {
+     active_stream_ = stream;
+     ScopeGuard clear_stream{[&] { active_stream_ = nullptr; }};
+ 
++    // A refine leaves the model on the pass-2 LoRAs; the next render goes back to the configured stack
++    // before anything samples.
++    const std::vector<lora::File> eff = effective_loras(options_, model::has_dit_adapter_tensors(options_.dwd_adapter));
++    if (!same_loras(active_loras_, eff)) {
++      const Safetensors checkpoint(options_.checkpoint);
++      rebranch(eff, lora::open(eff, model::all_lora_linears(model::adaln_in_features(checkpoint)), model::lora_policy()),
++               stream);
++    }
++    s.refining = !in.request && options_.upscaling_width > 0;
++    if (s.refining) check_refine();
++
+     encode_and_pack(s, stream, out);
+-    engine::Codecs::PrefetchGuard prep_guard;
+-    if (!in.request) {
++    // Pass 1 decodes nothing when it refines, so the codec prefetch goes to the pass that does.
++    const auto prefetch = [&](engine::Codecs::PrefetchGuard& guard) {
++      if (in.request) return;
+       std::vector<engine::Stage> stages;
+       if (s.request.dwd_adapter.empty() && options_.dwd_adapter.empty()) {
+         stages.push_back((s.request.video_t == 1 && !options_.image_vae.empty()) ? engine::Stage::image_dec
+-                                                                                : engine::Stage::video_dec);
++                                                                                 : engine::Stage::video_dec);
+       }
+       if (s.eff_pack.audio_mode == engine::AudioMode::generate && s.request.audio_t > 0)
+         stages.push_back(engine::Stage::audio_dec);
+       if (!stages.empty()) {
+         const bool dit_streaming = model_.resident_blocks < model::block_count;
+-        prep_guard = ensure_codecs().prefetch(stages, dit_streaming ? 2 : 4);
++        guard = ensure_codecs().prefetch(stages, dit_streaming ? 2 : 4);
+       }
+-    }
++    };
++    engine::Codecs::PrefetchGuard prep_guard;
++    if (!s.refining) prefetch(prep_guard);
+     model::Result dit_result = run_dit(s, in, stream, out);
++    if (s.refining) {
++      prefetch(prep_guard);
++      run_refine(s, dit_result, stream, out);
++    }
+     engine::Decoded decoded;
+     if (!in.request) decoded = decode_outputs(s, dit_result, stream, out);
+ 
+@@ -885,7 +924,8 @@ class H3Pipeline final : public engine::Pipeline {
      const bool dwd_has_dit = model::has_dit_adapter_tensors(options_.dwd_adapter);
      const fs::path overlay = model::resolve_adapter_overlay(options_);
      const std::vector<lora::File> eff = effective_loras(options_, dwd_has_dit);
@@ -911,7 +1509,16 @@ index 205a42e..b065b4d 100644
      model_.vram_budget = options_.vram_budget_bytes;
      model::W4A4LoadOptions w4a4_opts = make_w4a4_opts(options_, overlay);
      if (dwd_has_dit) {
-@@ -943,13 +959,40 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -920,7 +960,7 @@ class H3Pipeline final : public engine::Pipeline {
+     else model_.branch_heap.reset();
+     load_ref_lora();
+     cache_ = make_cache(stream);
+-    is_ready_ = true;
++    is_ready_ = true, active_loras_ = eff;
+   }
+ 
+   void write_banner(double ready_s) const {
+@@ -943,13 +983,55 @@ class H3Pipeline final : public engine::Pipeline {
    }
  
    void prepare_canvas_inputs(RenderState& s) const {
@@ -937,23 +1544,47 @@ index 205a42e..b065b4d 100644
 +      const int h = full_h / 16, w = full_w / 16;
 +      const std::size_t count = std::size_t(vae::k_latent_channels) * std::size_t(t) * std::size_t(h) * std::size_t(w);
 +      Safetensors file(options_.canvas_latent);
-+      const TensorView& view = expect_float(file, "latent", {vae::k_latent_channels, t, h, w});
++      // A chain's saved latent may sit on another grid: the 2K output of an upscaling render. Only
++      // while upscaling is it resampled to the pass-1 grid, with the bislerp pass 2 goes up with.
++      const TensorView* saved = file.has("latent") ? &file.at("latent") : nullptr;
++      const bool other_grid = s.refining && saved && saved->shape.size() == 4 &&
++                              saved->shape[0] == vae::k_latent_channels && saved->shape[1] == t &&
++                              saved->shape[2] > 0 && saved->shape[3] > 0 && (saved->shape[2] != h || saved->shape[3] != w);
++      if (!other_grid) (void)expect_float(file, "latent", {vae::k_latent_channels, t, h, w});
 +      s.canvas_latent.resize(count);
-+      read_into(file, "latent", s.canvas_latent.data(), count);
++      std::string fitted;
++      if (!other_grid) {
++        read_into(file, "latent", s.canvas_latent.data(), count);
++      } else {
++        std::vector<float> larger(std::size_t(vae::k_latent_channels) * std::size_t(t) * std::size_t(saved->shape[2]) *
++                                  std::size_t(saved->shape[3]));
++        read_into(file, "latent", larger.data(), larger.size());
++        s.canvas_latent = engine::upscale_bislerp(larger, t, int(saved->shape[2]), int(saved->shape[3]), h, w);
++        fitted = std::format(" canvas {}x{}->{}x{}", int(saved->shape[3]), int(saved->shape[2]), w, h);
++      }
 +      s.has_canvas = true;
 +      s.has_canvas_latent = true;
 +      s.canvas_frames = full_frames, s.canvas_w = full_w, s.canvas_h = full_h;
 +      if (!options_.mask.empty())
 +        s.canvas_orig_mask = engine::inpaint::load_mask(options_.mask, full_frames, full_h, full_w);
-+      log("inpaint", std::format("mode=canvas-latent size={}x{} frames={} mask={} strength={:.2f} (VAE encode skipped)",
++      log("inpaint", std::format("mode=canvas-latent size={}x{} frames={} mask={} strength={:.2f}{} (VAE encode skipped)",
 +                                 full_w, full_h, full_frames, s.canvas_orig_mask.empty() ? "none" : "yes",
-+                                 s.eff_pack.canvas_strength));
++                                 s.eff_pack.canvas_strength, fitted));
 +      return;
 +    }
      const int max_frames = s.eff.frames > 0 ? engine::round_up_frames(s.eff.frames) : 0;
      const engine::inpaint::CanvasMedia cm = engine::inpaint::load_canvas(options_.canvas, max_frames);
      int full_frames = 1;
-@@ -1077,9 +1120,31 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1031,7 +1113,7 @@ class H3Pipeline final : public engine::Pipeline {
+     s.sound_ms = encoded.sound_ms, s.keyframe_ms = encoded.keyframe_ms;
+     cond.cached_encoded = &encoded.encoded;
+ 
+-    if (s.eff.cfg_scale > 1.0f) {
++    if (s.eff.cfg_scale > 1.0f || (s.refining && options_.upscaling_cfg > 1.0f)) {
+       const auto neg_t0 = Clock::now();
+       cond.cfg_encoded = encoded.encoded;
+       cond.cfg_encoded->prompt_neg = encode_extra_prompt(s, codecs, cond, s.eff.prompt_neg ? s.eff.prompt_neg : "", stream);
+@@ -1077,9 +1159,31 @@ class H3Pipeline final : public engine::Pipeline {
    void encode_canvas_stage(RenderState& s, engine::Codecs& codecs, cudaStream_t stream, engine::RenderResult& out) {
      if (!s.has_canvas) return;
      const auto c0 = Clock::now();
@@ -986,7 +1617,86 @@ index 205a42e..b065b4d 100644
      const std::size_t need = codecs.canvas_encode_scratch_bytes(s.geometry.frames, s.geometry.height, s.geometry.width);
      ensure_vram(stream, need, std::size_t(512) << 20);
      s.encoded_canvas.latent =
-@@ -1361,7 +1426,12 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1110,11 +1214,14 @@ class H3Pipeline final : public engine::Pipeline {
+     if (!s.wplan.is_windowed()) {
+       model::Options pack_opts = options_;
+       pack_opts.pack = s.eff_pack;
++      // A refining render samples pass 2 from the very conditioning pass 1 packed here.
++      std::optional<engine::Encoded>* packed = s.refining ? &s.packed : nullptr;
+       s.request = cond.is_pcrg
+-                      ? pack_with_pcrg(*src_encoded, s.eff, s.geometry, pack_opts)
++                      ? pack_with_pcrg(*src_encoded, s.eff, s.geometry, pack_opts, packed)
+                       : (cond.gazes ? pack_with_codec_gaze(*src_encoded, *cond.gazes, cond.gaze_ms, s.eff, s.geometry,
+-                                                           pack_opts)
++                                                            pack_opts, packed)
+                                     : engine::pack(*src_encoded, s.eff, s.eff_pack));
++      if (packed && !*packed) *packed = *src_encoded;
+       s.request.dwd_adapter = options_.dwd_adapter;
+       out.pack_ms = since_ms(mark);
+       return;
+@@ -1233,6 +1340,8 @@ class H3Pipeline final : public engine::Pipeline {
+     s.wplan = engine::plan_windows(s.geometry.video_t, s.geometry.audio_t, s.geometry.total_ref_audio_t(),
+                                    options_.window_frames, options_.window_overlap, win_budget, s.geometry.height / 16,
+                                    s.geometry.width / 16, ref_video_tokens);
++    if (s.refining && s.wplan.is_windowed())
++      throw std::runtime_error("upscaling: windowed sampling cannot be combined with upscaling-size");
+     if (s.wplan.is_windowed() && !options_.dwd_adapter.empty())
+       throw std::runtime_error("sampler: render_windowed does not support --dwd-adapter; disable --dwd-adapter or increase --window-frames");
+ 
+@@ -1247,41 +1356,14 @@ class H3Pipeline final : public engine::Pipeline {
+                             text_encoder::is_nvfp4_precision(options_.text_precision);
+     const std::size_t enc_host_need_bytes = text_is_w4 ? (std::size_t(16) << 30) : (std::size_t(3) << 30);
+     if (host_ram_tight_for(enc_host_need_bytes)) release_dit_host_pins(stream);
+-    const ConditioningResult cond = encode_conditioning(s, codecs, stream, out);
++    s.cond = encode_conditioning(s, codecs, stream, out);
+     encode_canvas_stage(s, codecs, stream, out);
+-    pack_dit_request(s, codecs, cond, eff_budget_bytes, stream, out);
++    pack_dit_request(s, codecs, s.cond, eff_budget_bytes, stream, out);
+   }
+ 
+   model::Result run_dit(RenderState& s, const h3_inputs& in, cudaStream_t stream, engine::RenderResult& out) {
+     auto mark = Clock::now();
+     if (model_.branch_heap.is_parked()) model_.branch_heap.restore(stream);
+-    model::Progress dit_progress{};
+-    auto attach_progress = [&](int packed_rows, int steps) {
+-      if (!s.relay.fn) return;
+-      auto& b = s.relay.base;
+-      b.steps = steps, b.frames = vae::Decoder::output_frames(s.request.video_t);
+-      b.width = s.request.video_w * 16, b.height = s.request.video_h * 16;
+-      b.video_t = s.request.video_t, b.video_h = s.request.video_h, b.video_w = s.request.video_w;
+-      b.packed_rows = packed_rows, b.resident_blocks = model_.resident_blocks, b.stream_bytes = streamed_bytes(model_);
+-      s.relay.emit(H3_STAGE_SAMPLE_START);
+-      dit_progress.ctx = &s.relay;
+-      dit_progress.on_block = [](void* ctx, int step, int steps_, int block, int blocks, cudaStream_t st) {
+-        auto* r = static_cast<ProgressRelay*>(ctx);
+-        h3_progress_event ev = r->base;
+-        ev.stage = H3_STAGE_BLOCK, ev.step = step, ev.steps = steps_, ev.block = block, ev.blocks = blocks, ev.cuda_stream = st;
+-        r->fn(r->ctx, &ev);
+-      };
+-      dit_progress.on_step_x0 = [](void* ctx, int step, int steps_, const float* denoised, bool is_device,
+-                                   int vt, int vh, int vw, double step_ms, cudaStream_t st) {
+-        auto* r = static_cast<ProgressRelay*>(ctx);
+-        r->base.dit_ms = (r->base.dit_ms < 0.0 ? 0.0 : r->base.dit_ms) + step_ms;
+-        h3_progress_event ev = r->base;
+-        ev.stage = H3_STAGE_STEP_X0, ev.step = step, ev.steps = steps_, ev.video_t = vt, ev.video_h = vh, ev.video_w = vw;
+-        ev.stage_ms = step_ms, ev.denoised = denoised, ev.is_device = is_device ? 1 : 0, ev.cuda_stream = st;
+-        r->fn(r->ctx, &ev);
+-      };
+-      model_.progress = &dit_progress;
+-    };
+     ScopeGuard detach_progress{[&] { model_.progress = nullptr; }};
+     std::unique_ptr<model::hessian::Capture> hessian_cap;
+     if (!options_.capture_hessians.empty()) {
+@@ -1320,7 +1402,7 @@ class H3Pipeline final : public engine::Pipeline {
+     out.restore_ms = since_ms(mark);
+     const auto& base_sigmas = s.wplan.is_windowed() ? s.wpacked.base_request.sigmas : s.request.sigmas;
+     const int base_steps = std::max(1, int(base_sigmas.size()) - 1);
+-    attach_progress(s.wplan.is_windowed() ? s.ctx_windows[0].layout.rows : s.request.layout.rows,
++    attach_progress(s, s.wplan.is_windowed() ? s.ctx_windows[0].layout.rows : s.request.layout.rows,
+                     s.wplan.is_windowed() ? int(s.ctx_windows.size()) * base_steps : base_steps);
+     mark = Clock::now();
+     model::Result dit_res =
+@@ -1361,7 +1443,12 @@ class H3Pipeline final : public engine::Pipeline {
        perf::Range nvtx_vae("vae_decode");
        decoded = codecs.decode(dit_res, s.request, s.eff, s.geometry, model_.arena, stream, s.eff_pack.audio_mode);
      }
@@ -1000,7 +1710,152 @@ index 205a42e..b065b4d 100644
        if (s.crop_plan.active) {
          decoded.frames = engine::inpaint::paste_back_crop(s.canvas_orig_rgb.data(), decoded.frames.data(),
                                                            s.canvas_orig_mask, s.canvas_frames, s.crop_plan,
-@@ -1425,7 +1495,8 @@ void h3_quantize(const engine::Options& common, const fs::path& out_path, cudaSt
+@@ -1390,9 +1477,142 @@ class H3Pipeline final : public engine::Pipeline {
+     return decoded;
+   }
+ 
++  std::vector<lora::File> active_loras_;
++
++  // Swaps the branch LoRAs without a weight reload. The fold runs first, so a bad LoRA fails before
++  // a loaded weight changes; a failure after that leaves the model consistent only with a reload.
++  void rebranch(const std::vector<lora::File>& eff, const lora::Stack& stack, cudaStream_t stream) {
++    const model::AdalnRefold refold =
++        model::fold_adaln(model_, stack, options_.checkpoint, model::resolve_adapter_overlay(options_));
++    try {
++      model::attach_branches(model_, stack, stream);
++      model::write_adaln(model_, refold, stream);
++    } catch (...) {
++      clear_branches(model_);
++      is_ready_ = false;
++      throw;
++    }
++    active_loras_ = eff;
++    if (refold.folded > 0) {
++      std::string strengths;
++      for (const lora::File& f : eff) strengths += (strengths.empty() ? "" : ",") + std::format("{:g}", f.strength);
++      log("lora_adaln", std::format("refolded {} adaln projections (lora strength {})", refold.folded, strengths));
++    }
++  }
++
++  void attach_progress(RenderState& s, int packed_rows, int steps) {
++    if (!s.relay.fn) return;
++    auto& b = s.relay.base;
++    b.steps = steps, b.frames = vae::Decoder::output_frames(s.request.video_t);
++    b.width = s.request.video_w * 16, b.height = s.request.video_h * 16;
++    b.video_t = s.request.video_t, b.video_h = s.request.video_h, b.video_w = s.request.video_w;
++    b.packed_rows = packed_rows, b.resident_blocks = model_.resident_blocks, b.stream_bytes = streamed_bytes(model_);
++    s.relay.emit(H3_STAGE_SAMPLE_START);
++    s.progress.ctx = &s.relay;
++    s.progress.on_block = [](void* ctx, int step, int steps_, int block, int blocks, cudaStream_t st) {
++      auto* r = static_cast<ProgressRelay*>(ctx);
++      h3_progress_event ev = r->base;
++      ev.stage = H3_STAGE_BLOCK, ev.step = step, ev.steps = steps_, ev.block = block, ev.blocks = blocks, ev.cuda_stream = st;
++      r->fn(r->ctx, &ev);
++    };
++    s.progress.on_step_x0 = [](void* ctx, int step, int steps_, const float* denoised, bool is_device,
++                                int vt, int vh, int vw, double step_ms, cudaStream_t st) {
++      auto* r = static_cast<ProgressRelay*>(ctx);
++      r->base.dit_ms = (r->base.dit_ms < 0.0 ? 0.0 : r->base.dit_ms) + step_ms;
++      h3_progress_event ev = r->base;
++      ev.stage = H3_STAGE_STEP_X0, ev.step = step, ev.steps = steps_, ev.video_t = vt, ev.video_h = vh, ev.video_w = vw;
++      ev.stage_ms = step_ms, ev.denoised = denoised, ev.is_device = is_device ? 1 : 0, ev.cuda_stream = st;
++      r->fn(r->ctx, &ev);
++    };
++    model_.progress = &s.progress;
++  }
++
++  std::vector<lora::File> upscaling_loras() const {
++    return options_.has_explicit_upscaling_loras ? options_.upscaling_loras : options_.loras;
++  }
++
++  // Runs before anything is encoded: every combination refine cannot handle is visible in the options.
++  void check_refine() const {
++    const char* what = nullptr;
++    if (!options_.first_frame.empty() || !options_.last_frame.empty()) what = "first/last frame";
++    else if (!options_.pack.pins.empty()) what = "--pins";
++    else if (!options_.dwd_adapter.empty()) what = "--dwd-adapter";
++    else if (options_.pack.is_remake) what = "remake";
++    if (what) throw std::runtime_error(std::string("upscaling: ") + what + " cannot be combined with upscaling-size");
++    if (!same_loras(loras_with(upscaling_loras(), lora::Apply::fold), loras_with(options_.loras, lora::Apply::fold)))
++      throw std::runtime_error("upscaling: a :fold LoRA cannot change between passes, it is folded into the weights");
++  }
++
++  void run_refine(RenderState& s, model::Result& first, cudaStream_t stream, engine::RenderResult& out) {
++    const auto mark = Clock::now();
++    const int audio_t = s.request.audio_t, video_t = s.request.video_t;
++    const int video_h = s.request.video_h, video_w = s.request.video_w;
++    const float audio_scale = s.request.audio_scale;
++    const int out_h = options_.upscaling_height / 16, out_w = options_.upscaling_width / 16;
++
++    const std::vector<lora::File> loras = upscaling_loras();
++    if (!same_loras(active_loras_, loras)) {
++      const Safetensors checkpoint(options_.checkpoint);
++      rebranch(loras, lora::open(loras, model::all_lora_linears(model::adaln_in_features(checkpoint)), model::lora_policy()),
++               stream);
++    }
++    const double lora_ms = since_ms(mark);
++
++    // A cache refresh at the new size would reload the text encoder, so pass 2 packs pass 1's conditioning.
++    engine::Encoded encoded = std::move(*s.packed);
++    encoded.canvas.latent = engine::upscale_bislerp(first.video, video_t, video_h, video_w, out_h, out_w);
++    encoded.canvas.t = video_t, encoded.canvas.h = out_h, encoded.canvas.w = out_w;
++    // A motion-context chain keeps its pins: the pixel mask is reduced again on the 2K grid, so the
++    // refine leaves the pinned head as pass 1 made it instead of re-imagining it.
++    if (s.has_canvas && !options_.mask.empty()) {
++      std::vector<int> starts;
++      const engine::inpaint::MaskGrid grid = engine::h3_mask_grid(s.geometry.frames, starts);
++      encoded.canvas.mask = engine::inpaint::reduce_mask_to_latent(
++          engine::inpaint::load_mask(options_.mask, s.geometry.frames, out_h * 16, out_w * 16), s.geometry.frames,
++          out_h * 16, out_w * 16, grid);
++    } else {
++      encoded.canvas.mask.clear();
++    }
++    const double upscale_ms = since_ms(mark) - lora_ms;
++
++    engine::PackSettings settings = s.eff_pack;
++    settings.knots = options_.upscaling_knots, settings.denoise = 1.f, settings.audio_mode = engine::AudioMode::none;
++    // Pass 2 stays video-only, so its geometry keeps pass 1's sheets and guides and drops the audio.
++    engine::Geometry geometry = s.geometry;
++    geometry.width = options_.upscaling_width, geometry.height = options_.upscaling_height, geometry.audio_t = 0;
++    h3_inputs inputs = s.eff;
++    inputs.cfg_scale = options_.upscaling_cfg;
++    s.request = engine::pack(encoded, geometry, inputs, settings);
++    const double pack_ms = since_ms(mark) - upscale_ms - lora_ms;
++
++    model::prepare(model_, s.request, s.eff_attn,
++                   ensure_codecs().decode_scratch_bytes(s.request.video_t, s.request.video_h, s.request.video_w, audio_t,
++                                                        s.eff_pack.audio_mode),
++                   stream);
++    gpu::sync_setup(stream);
++    attach_progress(s, s.request.layout.rows, int(s.request.sigmas.size()) - 1);
++    ScopeGuard detach_progress{[&] { model_.progress = nullptr; }};
++    const auto sample_mark = Clock::now();
++    model::Result second = model::render(model_, s.request, s.eff_attn, stream);
++    const double sample_ms = since_ms(sample_mark);
++    out.sample_ms += sample_ms;
++
++    second.audio = std::move(first.audio);
++    second.refiner_ms += first.refiner_ms;
++    second.step_ms.insert(second.step_ms.begin(), first.step_ms.begin(), first.step_ms.end());
++    s.request.audio_t = audio_t, s.request.audio_scale = audio_scale;
++    s.dit_peak_bytes = std::max(s.dit_peak_bytes,
++                                model_.heap.mapped() + model_.branch_heap.mapped() + model_.arena.capacity());
++    log("upscaling", std::format("size={}x{} steps={} cfg={:g} shift={:g}/{:g} lora_ms={:.1f} upscale_ms={:.1f} "
++                              "pack_ms={:.1f} sample_ms={:.1f}",
++                              options_.upscaling_width, options_.upscaling_height, int(s.request.sigmas.size()) - 1,
++                              options_.upscaling_cfg, settings.shift_video, settings.shift_audio, lora_ms, upscale_ms,
++                              pack_ms, sample_ms));
++    first = std::move(second);
++  }
++
+   model::Options options_;
+-  model::Model model_;
+-  std::unique_ptr<engine::Codecs> codecs_;
++  model::Model model_;  std::unique_ptr<engine::Codecs> codecs_;
+   engine::Cache cache_;
+   const engine::GazeSet* active_gazes_ = nullptr;
+   const engine::KeyframeInputs* active_keyframes_ = nullptr;
+@@ -1425,7 +1645,8 @@ void h3_quantize(const engine::Options& common, const fs::path& out_path, cudaSt
                                 lf.path.filename().string());
      }
    }
@@ -1167,11 +2022,114 @@ index d41123a..c0251d4 100644
                 std::vector<float>(std::size_t(32) * 2 * g.audio_t, 0.1f),
                 g.audio_t};
    }
+diff --git a/native/tests/cpu/engine_geometry.cpp b/native/tests/cpu/engine_geometry.cpp
+index a094633..168c48b 100644
+--- a/native/tests/cpu/engine_geometry.cpp
++++ b/native/tests/cpu/engine_geometry.cpp
+@@ -1,11 +1,13 @@
+ #include "check.h"
+ #include "engine/media.h"
++#include "models/h3/pack.h"
+ #include "models/h3/stages.h"
+ 
+ #include <nlohmann/json.hpp>
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <cmath>
+ #include <cstdio>
+ #include <fstream>
+ #include <map>
+diff --git a/native/tests/cpu/engine_inpaint.cpp b/native/tests/cpu/engine_inpaint.cpp
+index 69c608c..56741a1 100644
+--- a/native/tests/cpu/engine_inpaint.cpp
++++ b/native/tests/cpu/engine_inpaint.cpp
+@@ -296,5 +296,47 @@ int main() {
+     test_denoise_sigmas();
+     test_facefix_crop_and_compositing();
+     test_pack_and_modulation_invariants();
++    {
++      // bislerp on a [24, t, h, w] latent: the same size is the identity, a 2x upscale keeps the corner
++      // pixels (the source coordinate clamps at both ends of the axis) and a constant latent stays
++      // constant whatever its channel vector is.
++      const auto pixel = [](const std::vector<float>& buf, int size, int c, int y, int x) {
++        return buf[std::size_t(c) * std::size_t(size) * std::size_t(size) + std::size_t(y) * std::size_t(size) + std::size_t(x)];
++      };
++      std::vector<float> latent(std::size_t(24) * 2 * 2);
++      for (std::size_t i = 0; i < latent.size(); ++i) latent[i] = float(int(i * 7919 % 101) - 50) / 8.f;
++      check::require(engine::upscale_bislerp(latent, 1, 2, 2, 2, 2) == latent, "bislerp at the same size is the identity");
++      const std::vector<float> up = engine::upscale_bislerp(latent, 1, 2, 2, 4, 4);
++      const auto near = [&](int uy, int ux, int sy, int sx) {
++        for (int c = 0; c < 24; ++c) {
++          const float want = pixel(latent, 2, c, sy, sx);
++          if (std::fabs(pixel(up, 4, c, uy, ux) - want) > 1e-5f * (1.f + std::fabs(want))) return false;
++        }
++        return true;
++      };
++      check::require(up.size() == latent.size() * 4 && near(0, 0, 0, 0) && near(3, 3, 1, 1),
++                     "bislerp returns [24, t, out_h, out_w] and keeps the corner pixels");
++      std::vector<float> flat(latent.size());
++      for (int c = 0; c < 24; ++c) std::fill_n(flat.begin() + c * 4, 4, 0.25f * float(c) - 3.f);
++      const std::vector<float> flat_up = engine::upscale_bislerp(flat, 1, 2, 2, 3, 5);
++      bool constant = flat_up.size() == std::size_t(24) * 15;
++      for (int c = 0; c < 24 && constant; ++c)
++        for (std::size_t p = std::size_t(c) * 15; p < std::size_t(c + 1) * 15 && constant; ++p)
++          constant = flat_up[p] == 0.25f * float(c) - 3.f;
++      check::require(constant, "bislerp of a constant latent is that constant");
++      // Downscaling, as when a chain's 2K latent is fitted to the 768P grid: each output pixel averages
++      // two source pixels of the same half, so a left/right split survives (4x4 -> 2x2).
++      std::vector<float> halves(std::size_t(24) * 4 * 4), want(std::size_t(24) * 4);
++      for (int c = 0; c < 24; ++c) {
++        const float left = 0.5f * float(c) - 3.f, right = 2.f - 0.25f * float(c);
++        for (std::size_t i = std::size_t(c) * 16; i < std::size_t(c + 1) * 16; ++i) halves[i] = (i % 4 < 2) ? left : right;
++        for (std::size_t i = std::size_t(c) * 4; i < std::size_t(c + 1) * 4; i += 2) want[i] = left, want[i + 1] = right;
++      }
++      check::require(engine::upscale_bislerp(halves, 1, 4, 4, 2, 2) == want, "bislerp downscales and keeps each half's vector");
++      check::require(check::error_of([&] { (void)engine::upscale_bislerp(latent, 1, 2, 2, 0, 4); })
++                         .find("upscale_bislerp") != std::string::npos,
++                     "bislerp rejects a non-positive output size");
++      std::printf("bislerp: identity, corners, constant, downscale, bad size ok\n");
++    }
+   });
+ }
 diff --git a/native/tests/cpu/engine_options.cpp b/native/tests/cpu/engine_options.cpp
-index e4aa3bc..3c4587d 100644
+index e4aa3bc..e469642 100644
 --- a/native/tests/cpu/engine_options.cpp
 +++ b/native/tests/cpu/engine_options.cpp
-@@ -531,7 +531,7 @@ int main() {
+@@ -363,6 +363,32 @@ int main() {
+     const model::Options dashed = parse({"guide-megapixels=0.23", "sheet-megapixels=0.92"});
+     require(dashed.pack.guide_megapixels == 0.23 && dashed.pack.sheet_megapixels == 0.92, "dashed ref megapixels keys");
+ 
++    {
++      const model::Options ref = parse({"upscaling-size=1920x1088", "upscaling-knots=0.923077,0.8,0",
++                                        "upscaling-lora=a.safetensors:0.8:branch", "upscaling-lora=b.safetensors",
++                                        "upscaling-cfg=1.2"});
++      require(ref.upscaling_width == 1920 && ref.upscaling_height == 1088 &&
++                  (ref.upscaling_knots == std::vector<float>{0.923077f, 0.8f, 0.f}) && ref.upscaling_loras.size() == 2 &&
++                  ref.upscaling_loras[0].path == "a.safetensors" && ref.upscaling_loras[0].strength == 0.8f &&
++                  ref.upscaling_loras[0].apply == lora::Apply::branch && ref.upscaling_loras[1].path == "b.safetensors" &&
++                  ref.upscaling_loras[1].strength == 1.f && ref.upscaling_loras[1].apply == lora::Apply::fold &&
++                  ref.upscaling_cfg == 1.2f,
++              "upscaling-size, upscaling-knots, upscaling-lora and upscaling-cfg round-trip");
++      require(base.upscaling_width == 0 && base.upscaling_height == 0 && base.upscaling_knots.empty() && base.upscaling_loras.empty() &&
++                  !base.has_explicit_upscaling_loras && base.upscaling_cfg == 1.f,
++              "the upscaling options are unset by default, which is one pass");
++      const model::Options none = parse({"upscaling-lora=none"}, ref);
++      require(none.upscaling_loras.empty() && none.has_explicit_upscaling_loras,
++              "upscaling-lora=none runs pass 2 without LoRAs instead of inheriting pass 1's");
++      expect_rejected("upscaling-size=100x100", "upscaling-size");
++      expect_rejected("upscaling-size=1920", "upscaling-size");
++      expect_rejected("upscaling-size=0x1088", "upscaling-size");
++      expect_rejected("upscaling-knots=0.5,0.8", "upscaling-knots");
++      expect_rejected("upscaling-knots=0.5", "upscaling-knots");
++      expect_rejected("upscaling-lora=x:abc", "upscaling-lora");
++      expect_rejected("upscaling-cfg=-1", "upscaling-cfg");
++    }
++
+     expect_rejected("foo=1", "foo");
+     expect_rejected("topk=0", "topk");
+     expect_rejected("spark-topk=0", "spark-topk");
+@@ -531,7 +557,7 @@ int main() {
                    "--window-rope", "bogus", "-o", (scratch / "out.mp4").string()},
                   {"window-rope"});
        {
@@ -1180,7 +2138,7 @@ index e4aa3bc..3c4587d 100644
          require(h3_inputs_bytes() == sizeof(h3_inputs), "h3_inputs_bytes");
          require(h3_outputs_bytes() == sizeof(h3_outputs), "h3_outputs_bytes");
          require(h3_picture_bytes() == sizeof(h3_picture), "h3_picture_bytes");
-@@ -596,7 +596,7 @@ int main() {
+@@ -596,7 +622,7 @@ int main() {
  
        {
          const CliResult ver = run_h3(h3_bin, {"--version"});
@@ -1189,3 +2147,109 @@ index e4aa3bc..3c4587d 100644
                  "--version output: " + ver.output);
          const CliResult hlp = run_h3(h3_bin, {"--help"});
          require(hlp.code == 0 && hlp.output.find("tela doctor") != std::string::npos &&
+diff --git a/native/tests/cpu/lora_kohya.cpp b/native/tests/cpu/lora_kohya.cpp
+index 47a9630..1f109ba 100644
+--- a/native/tests/cpu/lora_kohya.cpp
++++ b/native/tests/cpu/lora_kohya.cpp
+@@ -13,6 +13,7 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <filesystem>
++#include <initializer_list>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -113,8 +114,37 @@ int main() {
+               "wrong Apply mode must report 0 bytes");
+     }
+ 
+-    const fs::path diffusers_path = tmp.dir / "diffusers.safetensors";
+     {
++      // fold_host is fold()'s kernel arithmetic on the host: W' = bf16(bf16(W) + bf16(scale * bf16(B·A))).
++      // With B the identity the update is A itself, so every entry moves by scale * A exactly.
++      const std::vector<lora::Linear> tiny = {{"diffusion_model.test.linear", 2, 3}};
++      const fs::path host_fold = tmp.dir / "host_fold.safetensors";
++      std::vector<TensorBuf> bufs;
++      add_bf16(bufs, "diffusion_model.test.linear.lora_A.weight", 2, 3);
++      add_bf16(bufs, "diffusion_model.test.linear.lora_B.weight", 2, 2);
++      add_alpha_f32(bufs, "diffusion_model.test.linear.alpha", 4.0f, true);
++      const auto set = [&](const char* name, std::initializer_list<float> values) {
++        TensorBuf& b = *std::find_if(bufs.begin(), bufs.end(), [&](const TensorBuf& t) { return t.name == name; });
++        auto* dst = reinterpret_cast<__nv_bfloat16*>(b.bytes.data());
++        for (float v : values) *dst++ = __float2bfloat16_rn(v);
++      };
++      set("diffusion_model.test.linear.lora_A.weight", {1.f, 0.f, 2.f, 0.f, 1.f, 1.f});
++      set("diffusion_model.test.linear.lora_B.weight", {1.f, 0.f, 0.f, 1.f});
++      write_tensors(host_fold, bufs);
++      const auto folded = [&](lora::Apply apply, float strength) {
++        const lora::Stack stack = lora::open(std::vector<lora::File>{{host_fold, strength, apply}}, tiny);
++        float w[6] = {0.5f, 0.f, -1.f, 2.f, 0.25f, 0.f};
++        lora::fold_host(w, 2, 3, lora::read_host(stack, apply, "diffusion_model.test.linear"));
++        return std::vector<float>(w, w + 6);
++      };
++      // alpha 4 / rank 2: fold at strength 1 adds 2A, branch at strength 0.5 adds A.
++      require(folded(lora::Apply::fold, 1.f) == std::vector<float>{2.5f, 0.f, 3.f, 2.f, 2.25f, 2.f},
++              "fold_host folds lora_A/lora_B onto a weight like the kernel");
++      require(folded(lora::Apply::branch, 0.5f) == std::vector<float>{1.5f, 0.f, 1.f, 2.f, 1.25f, 1.f},
++              "fold_host pads a branch rank and scales by strength * alpha / rank");
++    }
++
++    const fs::path diffusers_path = tmp.dir / "diffusers.safetensors";    {
+       constexpr std::int64_t r_diff = 8;
+       std::vector<TensorBuf> bufs;
+       add_bf16(bufs, "diffusion_model.blocks.0.attn.qkv_proj.lora_A.weight", r_diff, 5376);
+diff --git a/native/tests/l0/core_heap_lifecycle.cpp b/native/tests/l0/core_heap_lifecycle.cpp
+index 7f5b3e6..a40a2ad 100644
+--- a/native/tests/l0/core_heap_lifecycle.cpp
++++ b/native/tests/l0/core_heap_lifecycle.cpp
+@@ -314,6 +314,43 @@ void test_engine_rollback_and_free_vram() {
+   for (const fs::path& p : {bad_hdr, stub_a, stub_b, bad_lora, ok_lora}) { std::error_code ec; fs::remove(p, ec); }
+ }
+ 
++// Weights changed on the device after a snapshot was taken must survive a further eviction.
++void test_invalidate_host() {
++  const VramScope baseline;
++  cudaStream_t stream = nullptr;
++  CUDA_CHECK(cudaStreamCreate(&stream));
++  {
++    Heap heap;
++    auto* dev = static_cast<std::uint32_t*>(heap.alloc(8 * k_mib));
++    heap.align_granularity();
++    const std::size_t gran = heap.granularity(), words = 8 * k_mib / sizeof(std::uint32_t);
++    check::require(gran == 2 * k_mib, "this probe assumes 2 MiB heap granularity");
++    std::vector<std::uint32_t> pattern(words), got(words);
++    for (std::size_t i = 0; i < words; ++i) pattern[i] = static_cast<std::uint32_t>(i * 2654435761u + 17u);
++    CUDA_CHECK(cudaMemcpyAsync(dev, pattern.data(), 8 * k_mib, cudaMemcpyHostToDevice, stream));
++
++    heap.set_resident(6 * k_mib, stream, HostPin::unpinned);  // the snapshot of the mapped range is taken here
++    std::vector<std::uint32_t> fresh(1024, 7u);
++    CUDA_CHECK(cudaMemcpyAsync(dev + k_mib / sizeof(std::uint32_t), fresh.data(), 4096, cudaMemcpyHostToDevice, stream));
++    gpu::sync_setup(stream);
++    heap.invalidate_host();
++    heap.set_resident(2 * k_mib, stream, HostPin::unpinned);  // evicts the changed range: it must be snapshotted again
++    heap.restore(stream);
++    CUDA_CHECK(cudaMemcpyAsync(got.data(), dev, 8 * k_mib, cudaMemcpyDeviceToHost, stream));
++    CUDA_CHECK(cudaStreamSynchronize(stream));
++
++    const std::size_t at = k_mib / sizeof(std::uint32_t);
++    bool ok = true;
++    for (std::size_t i = 0; i < words; ++i) {
++      const bool changed = i >= at && i < at + fresh.size();
++      ok = ok && got[i] == (changed ? 7u : pattern[i]);
++    }
++    check::require(ok, "a device write followed by invalidate_host survives a further eviction and restore");
++  }
++  CUDA_CHECK(cudaStreamDestroy(stream));
++  (void)baseline;
++}
++
+ }
+ 
+ int main() {
+@@ -321,5 +358,6 @@ int main() {
+     test_heap_va_lifecycle();
+     test_graph_cache_blas_and_overlap();
+     test_engine_rollback_and_free_vram();
++    test_invalidate_host();
+   });
+ }

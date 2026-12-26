@@ -5,6 +5,7 @@ from .motion_context_node import (
     TelaMotionContextTrim,
 )
 from .nodes import TelaAddLoRA
+from .resolution_node import TelaResolution
 from .runtime_node import TelaCheckRuntime, register_routes
 from .sampler_node import TelaFL2VASampler, TelaRef2VASampler
 
@@ -17,6 +18,7 @@ class TelaExtension(ComfyExtension):
 
     async def get_node_list(self):
         return [TelaFL2VASampler, TelaRef2VASampler, TelaCheckRuntime, TelaAddLoRA,
+                TelaResolution,
                 TelaMotionContextCanvasLatent, TelaMotionContextMask,
                 TelaMotionContextSaveLatent, TelaMotionContextTrim]
 

@@ -1,4 +1,4 @@
-"""A shared ComfyUI interface for Tela H3 generation and refinement."""
+"""A shared ComfyUI interface for Tela H3 generation, upscaling, and input-latent refinement."""
 
 from fractions import Fraction
 
@@ -8,26 +8,24 @@ import folder_paths
 import torch
 from comfy_api.latest import InputImpl, Types, io
 
-from .backend import (ENGINE_PASSTHROUGH, H3_FPS, engine_passthrough_pairs,
-                      engine_passthrough_values, sampler_generation_audio,
-                      validate_reference_inputs)
+from .backend import (ENGINE_PASSTHROUGH, H3_FPS, engine_passthrough_values,
+                      sampler_generation_audio, validate_reference_inputs)
 from .latent_node import generate_latent, video_at_h3_fps
 from .nodes import (
     AUDIO_VAE, ENCODER, MISSING_CHECKPOINT, REF_AUDIO_SOCKETS, REF_IMAGE_SOCKETS,
     REF_VIDEO_AUDIO_SOCKETS, REF_VIDEO_SOCKETS, TelaLoRAStack, checkpoint_names,
-    collect_reference_pictures, collect_reference_video_audios, collect_reference_videos,
-    ordered_reference_pictures, ref2va_inputs, resolve_weight,
+    collect_reference_pictures, ordered_reference_pictures, ref2va_inputs, resolve_weight,
 )
 from .refine_node import refine_latent
 from .refine_request import (
     align_audio_latent, fit_audio_to_frames, sampling_profile, silent_audio,
-    split_latents, video_geometry,
+    simple_refine_sigmas, split_latents, video_geometry,
 )
 
 
 CONDITION_VIDEO_VAE = "minimax_h3_video_vae_fp16.safetensors"
 
-# The defaults the samplers open on. Both files are present in this box's ComfyUI model folders.
+# The defaults the samplers open on.
 DEFAULT_CHECKPOINT = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 DEFAULT_TEXT_ENCODER = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
 SELECT_ENCODER = "(select a text encoder file)"
@@ -47,7 +45,7 @@ def load_vae(selection, default_filename, cache=None):
         if "int8" in resolved.name.lower() or "convrot" in resolved.name.lower():
             raise ValueError(
                 f"ComfyUI cannot load quantized Tela Video VAE '{resolved.name}' directly. "
-                f"Select an FP16 H3 Video VAE (such as {CONDITION_VIDEO_VAE}) when refining or decoding latents."
+                f"Select an FP16 H3 Video VAE (such as {CONDITION_VIDEO_VAE}) when refining an input latent or decoding latents."
             ) from error
         raise
     if cache is not None:
@@ -55,9 +53,7 @@ def load_vae(selection, default_filename, cache=None):
     return vae
 
 
-def sampler_outputs(latent, audio, video_vae, *, return_images, images=None, vae_cache=None):
-    if not return_images:
-        return io.NodeOutput(latent, audio)
+def sampler_outputs(latent, audio, video_vae, *, images=None, vae_cache=None):
     if images is None:
         vae = load_vae(video_vae, CONDITION_VIDEO_VAE, cache=vae_cache)
         images = vae.decode(latent["samples"])
@@ -159,6 +155,31 @@ def refmod_widget():
                 "optionally :strength[:copies] — strength is 0..1, copies 1..10. "
                 "A single 'none' or 'off' clears it.",
     )
+
+
+def upscaling_inputs():
+    """The second pass of a two-pass render. The engine upscales this pass's latent and samples it
+    again in the same session, so no LatentUpscale bridge or second sampler is needed."""
+    return [
+        io.Boolean.Input("upscaling", default=False,
+                         tooltip="Run a second pass: upscale this pass's latent to Upscaling_Width x Upscaling_Height "
+                                 "and sample it with Upscaling_Steps, in the same engine session. Off renders one "
+                                 "pass. Empty latent only."),
+        io.Int.Input("upscaling_width", default=0, min=0, max=1 << 16, step=32,
+                     tooltip="Pixel width of the second pass, a multiple of 32."),
+        io.Int.Input("upscaling_height", default=0, min=0, max=1 << 16, step=32,
+                     tooltip="Pixel height of the second pass, a multiple of 32."),
+        io.Int.Input("upscaling_steps", default=2, min=1, max=100,
+                     tooltip="Sampling steps of the second pass."),
+        io.Float.Input("upscaling_denoise", default=0.5, min=0.01, max=1.0, step=0.01,
+                       tooltip="Denoise the second pass's schedule is cut from, like a second sampler's Denoise."),
+        io.Float.Input("upscaling_cfg", default=1.0, min=0.0, max=100.0, step=0.01,
+                       tooltip="CFG of the second pass. Above 1 needs a negative prompt."),
+        io.Float.Input("upscaling_shift", default=12.0, min=1.0, max=24.0, step=0.1,
+                       tooltip="Video flow shift of the second pass. The audio shift is 3."),
+        TelaLoRAStack.Input("upscaling_lora_stack", optional=True,
+                            tooltip="The LoRA stack of the second pass. Leave it empty to reuse LoRA_Stack."),
+    ]
 
 
 def sampler_schema(node_id, display_name, model_type):
@@ -281,6 +302,7 @@ def sampler_schema(node_id, display_name, model_type):
                io.Audio.Output("audio",
                                tooltip="The audio that goes with the video, at the same length and "
                                        "frame rate. Mux it with the frames when saving.")]
+    inputs.extend(upscaling_inputs())
     inputs.append(refmod_widget())
     inputs.extend(passthrough_widgets())
     inputs.append(io.Boolean.Input(
@@ -331,44 +353,42 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
               vram_budget, lora_stack=None, reference_image=None, last_frame=None, reference_images=None,
               reference_video=None, ref_audio_0=None, ref_video_audio_0=None, source_audio=None,
               video_shift=12.0,
-              text_encoder=None, video_vae=None, audio_vae=None, *, allow_auto_vae=False, vae_tileshare=False,
+              text_encoder=None, video_vae=None, audio_vae=None, *, vae_tileshare=False,
               force_single_pass=False, attention="auto", sparse_attention="off", qkv_chunk="auto",
               spark="on", spark_warmup=0.2, spark_min_rows=12288, spark_topk=0.2,
-              **passthrough):
+              upscaling=False, upscaling_width=0, upscaling_height=0, upscaling_steps=2, upscaling_denoise=0.5, upscaling_cfg=1.0,
+              upscaling_shift=12.0, upscaling_lora_stack=None, **passthrough):
     # RefMod is a plain string; everything else comes from the ENGINE_PASSTHROUGH widgets.
     # Drop every passthrough left at its default before it reaches the engine. `--preload-codecs`
     # takes only on/off while the node's default is `auto`, so an untouched widget would otherwise
     # fail the render with "preload-codecs=auto: on or off".
     passthrough = engine_passthrough_values(passthrough)
     refmod = passthrough.pop("refmod", None)
-    # The nine reference pictures are explicit sockets, so they arrive in **passthrough. They
+    # The six reference pictures are explicit sockets, so they arrive in **passthrough. They
     # must be taken out before passthrough is handed to the engine as options.
     explicit_pictures = {name: passthrough.pop(name, None) for name in REF_IMAGE_SOCKETS}
-    # The sixteen ref_video_N sockets are explicit too, so they arrive in **passthrough.
+    # The four ref_video_N sockets are explicit too, so they arrive in **passthrough.
     explicit_videos = {name: passthrough.pop(name, None) for name in REF_VIDEO_SOCKETS}
     # The standalone reference-audio sockets. Slot 0 is the named `ref_audio_0` parameter; slots 1
-    # and 2 arrive in **passthrough and must leave it before it is handed to the engine as options,
+    # to 3 arrive in **passthrough and must leave it before it is handed to the engine as options,
     # or the engine rejects them as unknown flags.
     # ref_video_audio_1..N are explicit too, and pair with ref_video_1..N.
     extra_guide_sounds = {name: passthrough.pop(name, None) for name in REF_VIDEO_AUDIO_SOCKETS[1:]}
-    guide_sounds = {index: audio for index, audio in enumerate(
-        (ref_video_audio_0, *extra_guide_sounds.values())) if audio is not None}
+    guide_audios = {"ref_video_audio_0": ref_video_audio_0, **extra_guide_sounds}
     extra_audios = {name: passthrough.pop(name, None) for name in REF_AUDIO_SOCKETS[1:]}
     # Every standalone reference audio in socket order.
     ref_audios = [a for a in (ref_audio_0, *extra_audios.values()) if a is not None]
-    if not allow_auto_vae:
-        for label, selection, directory, placeholder in (
-            ("Text Encoder", text_encoder, "text_encoders", SELECT_ENCODER),
-            ("Video VAE", video_vae, "vae", SELECT_VAE),
-            ("Audio VAE", audio_vae, "vae", SELECT_VAE),
-        ):
-            if selection in (None, "", "auto", placeholder):
-                raise ValueError(f"Select a {label} file from ComfyUI's {directory} model paths.")
+    for label, selection, directory, placeholder in (
+        ("Text Encoder", text_encoder, "text_encoders", SELECT_ENCODER),
+        ("Video VAE", video_vae, "vae", SELECT_VAE),
+        ("Audio VAE", audio_vae, "vae", SELECT_VAE),
+    ):
+        if selection in (None, "", "auto", placeholder):
+            raise ValueError(f"Select a {label} file from ComfyUI's {directory} model paths.")
 
     video, audio_latent = split_latents(samples)
     geometry = video_geometry(video)
     frames = geometry[2]
-    return_images = not allow_auto_vae
     vae_cache = {}
     if denoise == 0:
         if start_from == "empty latent" and source_audio is not None:
@@ -379,7 +399,7 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
             out_audio = vae_decode_audio(load_vae(audio_vae, AUDIO_VAE, cache=vae_cache), {"samples": audio_latent})
         else:
             out_audio = silent_audio(frames)
-        return sampler_outputs({"samples": video}, out_audio, video_vae, return_images=return_images, vae_cache=vae_cache)
+        return sampler_outputs({"samples": video}, out_audio, video_vae, vae_cache=vae_cache)
 
     if checkpoint == MISSING_CHECKPOINT:
         raise ValueError("Select a checkpoint for the Tela H3 sampler.")
@@ -387,7 +407,15 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
         raise ValueError("Enter a prompt for the Tela H3 sampler.")
     extra = collect_reference_pictures(explicit_pictures)
     extra.extend(ordered_reference_pictures(reference_images))
-    videos = collect_reference_videos(explicit_videos)
+    videos, guide_sounds = [], {}
+    for name in REF_VIDEO_SOCKETS:
+        guide_video = explicit_videos.get(name)
+        if guide_video is None:
+            continue
+        sound = guide_audios.get("ref_video_audio_" + name.rsplit("_", 1)[-1])
+        if sound is not None:
+            guide_sounds[len(videos)] = sound
+        videos.append(guide_video)
     if reference_video is not None:
         videos.append(reference_video)  # the legacy single socket, still honoured
     videos = [InputImpl.VideoFromComponents(Types.VideoComponents(
@@ -395,7 +423,7 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
         for v in videos]
     validate_reference_inputs(model_type, primary_picture=reference_image is not None,
                               extra_picture_count=len(extra),
-                              guide=bool(videos) or bool(guide_sounds),
+                              guide=bool(videos) or any(audio is not None for audio in guide_audios.values()),
                               audio=bool(ref_audios),
                               guide_count=len(videos))
     if last_frame is not None and model_type != "FL2VA":
@@ -409,6 +437,20 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
         if torch.count_nonzero(video) or (audio_latent is not None and torch.count_nonzero(audio_latent)):
             raise ValueError("This H3 latent contains samples. Set start_from to input latent.")
         knots = ",".join(format(sigma, ".8g") for sigma in sigmas.tolist())
+        # The second pass takes the schedule a second sampler with Steps, Denoise and Video_Shift
+        # would have used, and runs it in the engine's own session.
+        upscaling_job = None
+        if upscaling:
+            if min(upscaling_width, upscaling_height) <= 0 or upscaling_width % 32 or upscaling_height % 32:
+                raise ValueError("Upscaling needs Upscaling_Width and Upscaling_Height as positive multiples of 32.")
+            upscaling_sigmas = simple_refine_sigmas(upscaling_steps, upscaling_denoise, upscaling_shift)
+            upscaling_job = dict(
+                width=upscaling_width, height=upscaling_height,
+                knots=",".join(format(sigma, ".8g") for sigma in upscaling_sigmas.tolist()),
+                cfg=upscaling_cfg, shift=upscaling_shift,
+                # None keeps pass 1's LoRAs.
+                loras=[lora.argument() for lora in upscaling_lora_stack] if upscaling_lora_stack else None,
+            )
         # The generated soundtrack follows slot 1 only; the extra slots are reference material.
         audio_mode, audio_input = sampler_generation_audio(
             source_audio, ref_audios[0] if ref_audios else None)
@@ -427,14 +469,14 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
             # extras never left the node. The engine's ABI 5 audios/audio_count array is what
             # carries them, and the worker fills it from the job's `sounds` list.
             reference_audios=ref_audios,
-            text_encoder=text_encoder, video_vae=video_vae, audio_vae=audio_vae, preview=return_images,
+            text_encoder=text_encoder, video_vae=video_vae, audio_vae=audio_vae, preview=True,
             vae_tileshare=vae_tileshare, force_single_pass=force_single_pass,
             attention=attention, sparse_attention=sparse_attention, qkv_chunk=qkv_chunk,
             spark=spark, spark_warmup=spark_warmup,
             spark_min_rows=spark_min_rows, spark_topk=spark_topk,
-            engine_options=passthrough, refmod=refmod,
+            engine_options=passthrough, refmod=refmod, upscaling=upscaling_job,
         )
-        return sampler_outputs(latent, audio, video_vae, return_images=return_images, images=images)
+        return sampler_outputs(latent, audio, video_vae, images=images)
 
     positive, clip = encode_conditions(model_type, geometry, prompt, first, last_frame, pictures,
                                        videos, ref_audios,
@@ -449,7 +491,11 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
         out_audio = silent_audio(frames)
     # ComfyUI tracks patchers by weak reference. Keep them alive through the VRAM handoff.
     refined = refine_latent(video, audio_latent, positive, checkpoint, loras, sampler, sigmas, seed,
-                            vram_budget, video_shift, engine_options=passthrough, refmod=refmod)
+                            vram_budget, video_shift, engine_options=passthrough, refmod=refmod,
+                            # Forward the attention/Spark choices so the refine pass runs with the
+                            # same plan as the first pass instead of silently falling back to dense.
+                            attention=attention, sparse_attention=sparse_attention,
+                            qkv_chunk=qkv_chunk, spark=spark, spark_warmup=spark_warmup,
+                            spark_min_rows=spark_min_rows, spark_topk=spark_topk)
     del clip
-    vae_cache.clear()
-    return sampler_outputs(refined, out_audio, video_vae, return_images=return_images, vae_cache=vae_cache)
+    return sampler_outputs(refined, out_audio, video_vae, vae_cache=vae_cache)

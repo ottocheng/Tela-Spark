@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Bring saved workflows' Tela samplers in line with the nodes' current schema.
+"""Bring saved workflows' Tela nodes in line with the nodes' current schema.
 
 The socket layout changed once already: ref_image_ is now 0-5, ref_video_ 0-3, ref_video_audio_ 0-3
 and ref_audio_ 0-3, and the unindexed `ref_video_audio` became `ref_video_audio_0`. A saved workflow
 lists the node's inputs explicitly, so this rewrites that list to the live schema order and carries
 every link across BY NAME.
 
-It also drops a widget the node no longer has (on 25 Dec 2026, `spark_tau`) from the saved values.
-ComfyUI restores widget values by position, so the widget has to go from the named values, the
-input list and the positional array together; left in any of them, every later value shifts by one.
+It also drops widgets a node no longer has (on 25 Dec 2026, `spark_tau` from the samplers, and the
+old canvas-node fields `video_path`/`fill`/`gain`) from the saved values. ComfyUI restores widget
+values by position, so the widget has to go from the named values, the input list and the positional
+array together; left in any of them, every later value shifts by one.
 
 Rebuilding from the schema rather than patching in place is what keeps this safe: a link is matched
 to the socket it was connected to, never to a position, so nothing can land on the wrong input when
-sockets are added or removed.
+sockets are added or removed. Link-table target slots are rewritten to match the rebuilt input list.
 
 Reports every file, how many links it carried, and refuses to write if any link would be lost. Run
 it with ComfyUI's Python, then reload the workflow:
@@ -25,6 +26,7 @@ import os
 import sys
 
 RENAMES = {"ref_video_audio": "ref_video_audio_0"}
+PACK_MODULES = ("sampler_node", "motion_context_node", "nodes", "resolution_node", "runtime_node")
 
 # With no arguments this resyncs the examples shipped in this repository. Pass workflow paths to
 # resync your own — a saved workflow lists the node's inputs explicitly, so one written against an
@@ -34,58 +36,124 @@ DEFAULT_TARGETS = [os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-Ref2V
                    os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-FL2VA.json")]
 
 
-def live_schema():
-    """Each sampler's node id and real input order, taken from the nodes themselves."""
+def _pack_node_classes():
     sys.path.insert(0, os.path.join(REPO, "tests"))
     from _comfy_stubs import load_plugin_module
-    sampler_node = load_plugin_module("sampler_node")
-    schemas = (sampler_node.TelaRef2VASampler, sampler_node.TelaFL2VASampler)
-    return {cls.define_schema().node_id: [port["id"] for port in cls.define_schema().inputs] for cls in schemas}
+    for module_name in PACK_MODULES:
+        module = load_plugin_module(module_name)
+        for value in vars(module).values():
+            if (isinstance(value, type) and hasattr(value, "define_schema")
+                    and value.__module__ == module.__name__):
+                yield value
+
+
+def node_schemas():
+    """Each pack node's real input order and widget order, taken from the nodes themselves."""
+    schemas = {}
+    for node_class in _pack_node_classes():
+        schema = node_class.define_schema()
+        inputs = schema.inputs or []
+        widgets = []
+        for port in inputs:
+            if port.get("type") in ("Combo", "Float", "Int", "String", "Boolean") and not port.get("force_input"):
+                widgets.append(port["id"])
+                if port["id"] == "seed":
+                    widgets.append("control_after_generate")
+        schemas[schema.node_id] = {"inputs": [port["id"] for port in inputs], "widgets": widgets}
+    return schemas
+
+
+def live_schema():
+    """Each pack node's real input order, taken from the nodes themselves."""
+    return {node_id: schema["inputs"] for node_id, schema in node_schemas().items()}
+
+
+def drop_removed_widgets(node, order):
+    """Drop named widget values whose input no longer exists and put the rest in schema order."""
+    named, positional = node.get("widgets_values_named"), node.get("widgets_values")
+    dropped = []
+    if isinstance(named, dict):
+        aligned = isinstance(positional, list) and len(positional) == len(named)
+        for name in [key for key in named if key not in order and key != "control_after_generate"]:
+            index = list(named).index(name)
+            del named[name]
+            if aligned and index < len(positional):
+                del positional[index]
+            dropped.append(name)
+        rank = {name: index for index, name in enumerate(order)}
+        rank["control_after_generate"] = rank.get("seed", -1) + 0.5
+        ordered = dict(sorted(named.items(), key=lambda item: rank.get(item[0], len(order))))
+        if list(ordered) != list(named):
+            named.clear()
+            named.update(ordered)
+    return dropped
 
 
 def resync_node(node, order):
-    """Bring one sampler node in line with `order`.
+    """Bring one pack node in line with `order`.
 
     Returns (links carried, widgets dropped), or None when a link sits on a socket that no longer
     exists, in which case the node is left untouched.
     """
-    links, types = {}, {}
+    saved, links = {}, {}
     for entry in node.get("inputs", []):
-        name = RENAMES.get(entry.get("name"), entry.get("name"))
+        original = entry.get("name")
+        name = RENAMES.get(original, original)
+        saved[name] = (entry, name != original)
         if entry.get("link") is not None:
             links[name] = entry["link"]
-        # Carry the saved type across by name too; the schema dict has no type key because
-        # ComfyUI infers it, so a rebuild that dropped it wrote empty strings.
-        if entry.get("type"):
-            types[name] = entry["type"]
     if set(links) - set(order):
         return None
 
-    named, positional = node.get("widgets_values_named"), node.get("widgets_values")
-    dropped = []
-    if named:
-        for name in [key for key in named if key not in order and key != "control_after_generate"]:
-            index = list(named).index(name)
-            del named[name]
-            if isinstance(positional, list) and index < len(positional):
-                del positional[index]
-            dropped.append(name)
-
-    node["inputs"] = [{"name": name, "type": types.get(name, _default_type(name)), "link": links.get(name)}
-                      for name in order]
+    dropped = drop_removed_widgets(node, order)
+    rebuilt = []
+    for name in order:
+        item = saved.get(name)
+        if item is None:
+            rebuilt.append({"name": name, "type": _default_type(name), "link": None})
+            continue
+        entry, renamed = item
+        if renamed:
+            entry["name"] = name
+        entry["link"] = links.get(name)
+        socket_type = entry.get("type") or _default_type(name)
+        if socket_type == "TELA_LORA_STACK":
+            socket_type = "TELA_SPARK_LORA_STACK"
+        entry["type"] = socket_type
+        rebuilt.append(entry)
+    node["inputs"] = rebuilt
     return len(links), dropped
+
+
+def resync_links(workflow, node):
+    """Point every link targeting `node` at the slot of the input that owns its link id."""
+    owners = {entry["link"]: (index, entry)
+              for index, entry in enumerate(node.get("inputs", []))
+              if entry.get("link") is not None}
+    node_id = node.get("id")
+    for link in workflow.get("links", []):
+        if link[3] != node_id or link[0] not in owners:
+            continue
+        index, entry = owners[link[0]]
+        link[4] = index
+        if entry.get("type"):
+            link[5] = entry["type"]
+    if workflow.get("links"):
+        workflow["last_link_id"] = max(link[0] for link in workflow["links"])
 
 
 def _default_type(name):
     """The socket type for a socket that was not in the saved workflow."""
     if name.startswith("ref_image_") or name.startswith("ref_video_") and "audio" not in name:
         return "IMAGE"
-    if name.startswith("ref_audio_") or name.startswith("ref_video_audio_"):
+    if name.startswith("ref_audio_") or name.startswith("ref_video_audio_") or name == "source_audio":
         return "AUDIO"
-    if name == "samples":
+    if name in ("samples", "target"):
         return "LATENT"
-    if name == "lora_stack":
-        return "TELA_LORA_STACK"
+    if name in ("lora_stack", "upscaling_lora_stack"):
+        return "TELA_SPARK_LORA_STACK"
+    if name in ("prompt", "canvas_latent", "mask", "refmod"):
+        return "STRING"
     return ""
 
 
@@ -116,6 +184,7 @@ def main():
                       "left untouched")
                 continue
             links, dropped = report
+            resync_links(workflow, node)
             print(f"  {os.path.basename(path)}: {node['type']}, {len(order)} inputs, {links} links carried by name"
                   + (f", dropped {', '.join(dropped)}" if dropped else ""))
             touched = True

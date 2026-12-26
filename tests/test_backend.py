@@ -58,6 +58,96 @@ class TelaSummaryTest(unittest.TestCase):
             self.assertNotIn("unrelated diagnostic", content)
 
 
+class TelaCalibrateSilenceTest(unittest.TestCase):
+    """CALIBRATE (stage 8) fires per block while the weights load — no step, no new information.
+
+    Pass 1 never shows it because its callback is registered after h3_open; the request path
+    registers at open, so pass 2 logged nine identical "calibrate" lines.
+    """
+
+    def test_stage_8_logs_nothing(self):
+        with self.assertNoLogs(backend.logger, level="DEBUG"):
+            backend._log_stage(8, 0, 2, 5, 50, pass_label="[Pass 2 - for 2K]")
+
+
+class TelaPassLabelTest(unittest.TestCase):
+    """A two-pass render's log must say which pass a line belongs to.
+
+    Before this, pass 1's progress lines and pass 2's summary were indistinguishable — and pass 2
+    emits nothing at all until its subprocess exits, because the refine path runs the request-file
+    CLI and never gets progress events.
+    """
+
+    def test_emit_tela_summary_tags_the_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = pathlib.Path(directory) / "refined.log"
+            log.write_text("render · render · 10.1 s at 1.99 MP\n[tela:perf] total=356.5s\n",
+                           encoding="utf-8")
+            with self.assertLogs(backend.logger, level="INFO") as records:
+                backend._emit_tela_summary(log, pass_label="[Pass 2 - for 2K]")
+            content = "\n".join(records.output)
+            self.assertIn("[Pass 2 - for 2K] render ·", content)
+            self.assertIn("[Pass 2 - for 2K] [tela:perf]", content)
+
+    def test_stage_lines_carry_the_label(self):
+        with self.assertLogs(backend.logger, level="INFO") as records:
+            backend._log_stage(3, 0, 4, 50, 50, pass_label="[Pass 1]")
+        self.assertIn("[Pass 1] sampling step 1/4 · block 50/50", "\n".join(records.output))
+
+    def test_no_label_means_the_old_format(self):
+        with self.assertLogs(backend.logger, level="INFO") as records:
+            backend._log_stage(5, None, None, None, None)
+        self.assertRegex("\n".join(records.output), r"\[Tela-Spark\] decode start")
+
+    def test_a_label_pair_follows_the_pass_the_worker_reports(self):
+        """Both passes of a refining job share one worker process, so one string cannot name the
+        pass. The worker numbers the pass in the progress file and each line takes its label from
+        that number."""
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            progress = pathlib.Path(directory) / "progress.json"
+            events = (
+                {"stage": 0, "step": 0, "steps": 4, "block": 0, "blocks": 50, "pass": 1},
+                {"stage": 4, "step": 3, "steps": 4, "block": 50, "blocks": 50, "pass": 1},
+                {"stage": 2, "step": 0, "steps": 2, "block": 0, "blocks": 50, "pass": 2},
+                {"stage": 4, "step": 1, "steps": 2, "block": 50, "blocks": 50, "pass": 2},
+                {"stage": 5, "step": 0, "steps": 2, "block": 0, "blocks": 50, "pass": 2},
+            )
+            with self.assertLogs(backend.logger, level="INFO") as records:
+                last_stage, last_reported = None, None
+                for index, event in enumerate(events):
+                    progress.write_text(json.dumps(dict(event, value=index + 1, max=42)), encoding="utf-8")
+                    last_reported, last_stage = backend._read_progress(
+                        progress, last_reported, None, last_stage, pass_label=("[Pass 1]", "[Pass 2]"))
+            content = "\n".join(records.output)
+            for line in ("[Pass 1] encode start", "[Pass 1] sampling step 4/4", "[Pass 2] sample start",
+                         "[Pass 2] sampling step 2/2", "[Pass 2] decode start"):
+                self.assertIn(f"[Tela-Spark] {line}", content)
+            self.assertEqual(len(records.output), len(events))
+
+    def test_a_progress_file_without_a_pass_number_is_pass_one(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            progress = pathlib.Path(directory) / "progress.json"
+            progress.write_text(json.dumps({"value": 11, "max": 42, "stage": 3, "step": 0, "steps": 4, "block": 50, "blocks": 50}),
+                                encoding="utf-8")
+            with self.assertLogs(backend.logger, level="INFO") as records:
+                backend._read_progress(progress, None, None, None, pass_label=("[Pass 1]", "[Pass 2]"))
+        self.assertIn("[Tela-Spark] [Pass 1] sampling step 1/4", "\n".join(records.output))
+
+    def test_summary_lines_carry_no_pass_flag_for_a_label_pair(self):
+        # stages, render and perf each describe the whole render, both passes included.
+        with tempfile.TemporaryDirectory() as directory:
+            log = pathlib.Path(directory) / "tela.log"
+            log.write_text("stages prompt_ms=10.0 sample_ms=50.0\nrender · 16:9\n", encoding="utf-8")
+            with self.assertLogs(backend.logger, level="INFO") as records:
+                backend._emit_tela_summary(log, pass_label=("[Pass 1]", "[Pass 2]"))
+        self.assertEqual([line.split("[Tela-Spark] ", 1)[1] for line in records.output],
+                         ["stages prompt_ms=10.0 sample_ms=50.0", "render · 16:9"])
+
+
 class RuntimeProbeTest(unittest.TestCase):
     def test_linux_probe_prioritizes_tela_libraries_for_child_only(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -97,6 +187,31 @@ class RuntimeProbeTest(unittest.TestCase):
             backend.probe_tela_runtime(pathlib.Path("tela"))
 
 
+class RuntimeLibraryLookupTest(unittest.TestCase):
+    def test_windows_finds_h3_dll_next_to_executable_and_skips_loader_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            executable = pathlib.Path(folder) / "bin" / "tela.exe"
+            executable.parent.mkdir(parents=True)
+            library = executable.with_name("h3.dll")
+            library.write_bytes(b"dll")
+            with (
+                patch.object(sys, "platform", "win32"),
+                patch.dict(os.environ, {"LD_LIBRARY_PATH": "/opt/conda/lib"}),
+            ):
+                self.assertEqual(backend.find_h3_library(executable), library)
+                self.assertIsNone(backend.tela_subprocess_env(executable, library=library))
+
+    def test_macos_finds_libh3_dylib_in_the_runtime_lib_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            executable = root / "bin" / "tela"
+            library = root / "lib" / "libh3.dylib"
+            library.parent.mkdir(parents=True)
+            library.write_bytes(b"dylib")
+            with patch.object(sys, "platform", "darwin"):
+                self.assertEqual(backend.find_h3_library(executable), library)
+
+
 class SamplerAudioTest(unittest.TestCase):
     def test_keep_audio_selects_forced_and_takes_priority(self):
         keep_audio, reference_audio = object(), object()
@@ -108,90 +223,27 @@ class SamplerAudioTest(unittest.TestCase):
         self.assertEqual(backend.sampler_generation_audio(None, None), ("generate", None))
 
 
-class RenderCommandTest(unittest.TestCase):
-    def command(self, **changes):
-        parameters = dict(
-            executable=pathlib.Path("/opt/runtime with spaces/bin/tela"),
-            weights=backend.Weights(
-                checkpoint=pathlib.Path("E:/H3/fl2va.safetensors"),
-                text_encoder=pathlib.Path("E:/H3/encoder.safetensors"),
-                video_vae=pathlib.Path("F:/H3/video.safetensors"),
-                audio_vae=pathlib.Path("F:/H3/audio.safetensors"),
-                lora=pathlib.Path("F:/H3/turbo.safetensors"),
-            ),
-            prompt_file=pathlib.Path("F:/Some Job/prompt.txt"),
-            output=pathlib.Path("F:/Some Job/take.mp4"),
-            mode="FL2VA", width=512, height=320, frames=73, steps=8, seed=42,
-            sampler="euler", shift="6/3", lora_strength=1.0, audio="generate",
-            vram_budget="12gb", reference_image=pathlib.Path("F:/Some Job/first.png"),
-            last_frame=pathlib.Path("F:/Some Job/last.png"),
-        )
-        parameters.update(changes)
-        return backend.render_command(**parameters)
-
-    def test_fl2va_preserves_absolute_paths_without_a_shell(self):
-        command = self.command()
-        self.assertEqual(command[:2], [str(pathlib.Path("/opt/runtime with spaces/bin/tela")), "render"])
-        for flag, path in [("--checkpoint", "E:/H3/fl2va.safetensors"),
-                           ("--text-encoder", "E:/H3/encoder.safetensors"),
-                           ("--video-vae", "F:/H3/video.safetensors"),
-                           ("--video-vae-decode", "F:/H3/video.safetensors"),
-                           ("--audio-vae", "F:/H3/audio.safetensors"),
-                           ("--first-frame", "F:/Some Job/first.png"),
-                           ("--last-frame", "F:/Some Job/last.png")]:
-            self.assertEqual(command[command.index(flag) + 1], str(pathlib.Path(path)))
-        self.assertNotIn("--ref", command)
-        self.assertIn("@" + str(pathlib.Path("F:/Some Job/prompt.txt")), command)
-        self.assertIn(str(pathlib.Path("F:/H3/turbo.safetensors")) + ":1:branch", command)
-
-    def test_ref2va_passes_reference_image_and_rejects_last_frame(self):
-        command = self.command(mode="Ref2VA", last_frame=None)
-        self.assertEqual(command[command.index("--ref") + 1], str(pathlib.Path("F:/Some Job/first.png")))
-        self.assertNotIn("--first-frame", command)
-        with self.assertRaisesRegex(ValueError, "last frame"):
-            self.command(mode="Ref2VA")
-
-    def test_ref2va_passes_ordered_images_one_video_and_one_audio(self):
-        picture = pathlib.Path("F:/Some Job/second.png")
-        video = pathlib.Path("F:/Some Job/guide.mp4")
-        audio = pathlib.Path("F:/Some Job/voice.wav")
-        command = self.command(mode="Ref2VA", last_frame=None, reference_images=(picture,),
-                               reference_video=video, reference_audio=audio)
-        refs = [command[index + 1] for index, flag in enumerate(command) if flag == "--ref"]
-        self.assertEqual(refs, [str(pathlib.Path("F:/Some Job/first.png")), str(picture), str(audio)])
-        self.assertEqual(command[command.index("--guide") + 1], str(video))
-        self.assertEqual(command[command.index("--audio") + 1], "generate")
-
-    def test_lora_stack_keeps_order_and_per_item_mode(self):
-        second = pathlib.Path("F:/Some Job/style.safetensors")
-        third = pathlib.Path("F:/Some Job/identity.safetensors")
-        command = self.command(extra_loras=(backend.LoRA(second, 0.5, "fold"), backend.LoRA(third, 0.7)))
-        loras = [command[index + 1] for index, flag in enumerate(command) if flag == "--lora"]
-        self.assertEqual(loras, ["none", str(pathlib.Path("F:/H3/turbo.safetensors")) + ":1:branch",
-                                 str(second) + ":0.5:fold", str(third) + ":0.7:branch"])
-
+class ReferenceInputsTest(unittest.TestCase):
     def test_fl2va_rejects_ref2va_fields(self):
         with self.assertRaisesRegex(ValueError, "Ref2VA"):
-            self.command(reference_video=pathlib.Path("F:/Some Job/guide.mp4"))
+            backend.validate_reference_inputs("FL2VA", primary_picture=False, extra_picture_count=0,
+                                              guide=True, audio=False)
+        with self.assertRaisesRegex(ValueError, "Ref2VA"):
+            backend.validate_reference_inputs("FL2VA", primary_picture=False, extra_picture_count=1,
+                                              guide=False, audio=False)
 
     def test_ref2va_allows_six_images_but_rejects_the_seventh(self):
-        # Six sockets, following the layout Otto asked for. ComfyUI's own node offers up to nine.
-        pictures = tuple(pathlib.Path(f"F:/ref-{index}.png") for index in range(6))
-        command = self.command(mode="Ref2VA", last_frame=None, reference_image=None, reference_images=pictures)
-        self.assertEqual(command.count("--ref"), 6)
+        # Six sockets, matching this pack's layout. ComfyUI's own node offers up to nine.
+        backend.validate_reference_inputs("Ref2VA", primary_picture=True, extra_picture_count=5,
+                                          guide=False, audio=False)
         with self.assertRaisesRegex(ValueError, "at most 6 reference pictures"):
-            self.command(mode="Ref2VA", last_frame=None, reference_images=pictures)
+            backend.validate_reference_inputs("Ref2VA", primary_picture=True, extra_picture_count=6,
+                                              guide=False, audio=False)
 
     def test_ref2va_rejects_audio_without_a_visual_reference(self):
         with self.assertRaisesRegex(ValueError, "picture or guide video"):
-            self.command(mode="Ref2VA", last_frame=None, reference_image=None,
-                         reference_audio=pathlib.Path("F:/voice.wav"))
-
-    def test_invalid_frame_count_or_dimensions_fail_before_launch(self):
-        with self.assertRaisesRegex(ValueError, "17"):
-            self.command(frames=72)
-        with self.assertRaisesRegex(ValueError, "32"):
-            self.command(width=513)
+            backend.validate_reference_inputs("Ref2VA", primary_picture=False, extra_picture_count=0,
+                                              guide=False, audio=True)
 
 
 class OutputProcessTest(unittest.TestCase):

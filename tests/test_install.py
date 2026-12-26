@@ -174,7 +174,7 @@ class BuildTest(unittest.TestCase):
             self.assertTrue(any("CMAKE_CUDA_ARCHITECTURES=121" in c for c in joined), joined)
             self.assertFalse(any("ARCHITECTURES=native" in c for c in joined), joined)
             self.assertTrue(any("cmake --build build --parallel" in c for c in joined), joined)
-            # Every core gets SIGTERMed on this tree; the installer caps the job count.
+            # One job per core can run out of memory on this tree; the installer caps the job count.
             self.assertTrue(any("--parallel 4" in c for c in joined), joined)
             self.assertTrue(any("cmake --install build --prefix" in c for c in joined), joined)
 

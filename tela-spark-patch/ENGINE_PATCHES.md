@@ -1,7 +1,7 @@
 # Tela engine patches
 
 `engine-abi5-adaln-full.patch` is applied to **sfumato-ai/tela v0.5.1**
-(`63118a0963d7bd734fa6f07fce010bf032485e5b`). It touches 22 files, +564 / −38.
+(`63118a0963d7bd734fa6f07fce010bf032485e5b`).
 
 Apply it, then build:
 
@@ -110,7 +110,8 @@ one `Kind::ref_audio` segment per audio; `input_audios()` rejects a negative cou
 
 `cache.cpp` needed a second look. It hashed only `standalone_audio`, so a run that differed from a
 cached one *only* in a later audio would hit the cache and reuse the wrong sound. Every audio now
-enters the sound digest and the audio count enters the prompt digest.
+enters the sound digest and the audio count enters the prompt digest. `--audio none` now clears the
+standalone list too, so a silent render neither requires nor encodes the audio VAE.
 
 **6. `native/src/models/h3/dit_weights.cpp` + `dit_weights_internal.h` — staging-buffer sizing**
 
@@ -134,16 +135,17 @@ model::load: unmapped block exceeds single-block staging buffer
 
 The fix sizes the buffer against the largest header any block needs under the current LoRA stack:
 `block_header_bytes(const lora::Stack&, int i)` takes the LoRA-aware path, and `load_dit_blocks()`
-takes the max over blocks rather than using the no-LoRA header.
+takes the max over blocks rather than using the no-LoRA header. A LoRA that carries adaln factors also
+forces staged (device-side) blocks: on the host-direct path `upload_adaln_weight()` would hand its
+device fold a host pointer.
 
 > **This one only surfaces under memory pressure, and that is what made it look like an OOM.**
 > `pick_resident_blocks()` decides how many blocks stay resident; whatever does not fit goes
 > through the staging path, and only the staging path checks the buffer size. With plenty free,
-> every block is resident and the bug is invisible. On a 121.7 GB box the trigger was `MemFree`
-> sitting at 9.6 GB — which is *not* pressure at all, because 87.4 GB of that "used" memory is the
-> mmap'd safetensors weights sitting in reclaimable page cache. `MemAvailable` was 96.9 GB the
-> whole time. Stopping four CUDA services "fixed" it by coincidence: it nudged the resident count
-> past the threshold. The bug was in the size estimate, never in the memory.
+> every block is resident and the bug is invisible. On a unified-memory machine the apparent
+> pressure can be an illusion: most of the "used" memory is the mmap'd safetensors weights sitting
+> in reclaimable page cache, and freeing unrelated GPU services only "fixes" it by nudging the
+> resident count past the threshold. The bug was in the size estimate, never in the memory.
 
 **7. `native/src/models/h3/dit_weights.cpp` — convert the adaln weight's dtype**
 
@@ -171,7 +173,7 @@ unchanged.
 **8. `options.h` + `options.cpp` + `stages.h` + `pipeline.cpp` — `--canvas-latent`, `--canvas-strength`**
 
 Motion-context chaining normally pins the previous clip's *pixels*, which costs a VAE round trip per
-link — measured here as a uniform ~8 luma loss per join, so a chain darkens monotonically. With
+link — measured as a uniform ~8 luma loss per join, so a chain darkens monotonically. With
 `--canvas-latent` the engine pins the previous render's own latent instead and skips `encode_canvas()`
 entirely.
 
@@ -195,7 +197,7 @@ raised the cap to `18 × 8192 = 147456` and derived a per-node limit from the de
 remained: `level_layout()` kept a node's row ids (4 bytes) and tags (1 byte) in shared memory, so a
 level-1 node needed ~constant + 5·rows — 98.9 KB at 12,416 rows, over GB10's 99 KB
 `cudaDevAttrMaxSharedMemoryPerBlockOptin` beyond that. A level-1 node holds rows/16, so no layout
-above about 198,600 rows could run Spark on this device, and a 209-frame remake (252,960 rows,
+above about 198,600 rows could run Spark on such a device, and a 209-frame remake (252,960 rows,
 15,808 per node) never did.
 
 The ids now live in a global copy (`Carve::staged`, `heads × rows × 4` bytes) for every node without
@@ -226,6 +228,49 @@ The adaln projection width is checkpoint-specific (8 for pruned/NVFP4 H3, 2688 f
 Singularity v1.3). `adaln_in_of()` reads it from the safetensors header — mmap and JSON parse, no
 tensor data touched — and every `lora::open()` call site passes
 `all_lora_linears(adaln_in_of(checkpoint))`, so a LoRA trained against either layout resolves.
+
+**11. `options.{h,cpp}` + `dit.h` + `dit_weights.cpp` + `pack.{h,cpp}` + `pipeline.cpp` — one session, two passes**
+
+A 2K render used to be two engine processes: pass 1 through the ctypes worker, pass 2 through
+`tela render --request`, each loading the 21.5 GB of weights, and pass 1 decoding 768P pixels that
+were then thrown away. Four string options (ABI stays 5) make `h3_render` do both passes and decode
+once:
+
+| option | default | meaning |
+|---|---|---|
+| `upscaling-size=<W>x<H>` | unset | The second pass runs only when set. Positive multiples of 32. |
+| `upscaling-knots=<csv>` | none | Pass-2 sigmas, same format as `knots`. Required with `upscaling-size`. |
+| `upscaling-lora=<file[:strength[:mode]]>` | pass-1 LoRAs | Repeatable; `none` runs pass 2 without LoRAs. |
+| `upscaling-cfg=<float>` | 1.0 | Pass-2 CFG. Above 1 also encodes the negative prompt. |
+
+- **Pass 2 is the canvas path.** `pack()` gained an overload that takes the geometry; pass 2 passes
+  pass 1's geometry with width, height and `audio_t` swapped, because `geometry()` would resize the
+  reused sheets against the new output size. With `Encoded.canvas` set, `init_request_noise` builds
+  `x = s0*noise + (1-s0)*clean` and takes the knots as sigmas. The canvas is pass 1's latent through
+  `upscale_bislerp()`, a host port of `comfy.utils.bislerp`.
+- **Conditioning is reused, never refreshed.** The cache digest includes width and height, so a
+  refresh at 2K would reload the 32B text encoder. Pass 2 packs from the very `Encoded` pass 1
+  packed from, so refmods and codec/PCRG token pruning carry over.
+- **LoRA strength changes without a reload.** `attach_branches()` covers the 208 ordinary linears
+  only; the 51 `adaln_proj` folds happened in `load()` alone, so a plain rebranch left adaln at the
+  pass-1 strength. `fold_adaln()` re-reads the base weights and folds the stack's factors on the
+  host with `lora::fold`'s rounding, before any weight changes; `write_adaln()` then overwrites each
+  tensor in place — on the device while its block is resident, otherwise in the host shadow the
+  stream ring uploads from — and marks the heap's host snapshot stale. A failed rebranch leaves the
+  model reload-only instead of half-swapped. `active_loras_` records
+  what is attached; the next `render()` rebranches back, which the CLI's batch mode relies on.
+- **Decode once.** Pass 1 skips the codec prefetch and `decode_outputs`; pass 2's result is decoded
+  with pass 1's audio latent spliced in. Pass 2 stays video-only, as the request path's refine was.
+- **Refused, each with a clear error:** first/last frame or `pins` (encoded at the pass-1 grid),
+  windowed sampling, `dwd-adapter`, remake, and a `:fold` LoRA that differs between passes.
+  All but the windowed check run before anything is encoded.
+- **Motion-context chains keep their pins.** With `canvas-latent` and a `mask`, pass 2 reduces the pixel
+  mask again on the 2K grid, so pass 2 leaves the pinned head as pass 1 made it. An upscaling render
+  also takes a `canvas-latent` on another grid (the previous clip's 2K output) and resamples it to the
+  pass-1 grid; without upscaling the size still has to match.
+
+The log line `lora_adaln refolded 51 adaln projections (lora strength 0.8)` is the evidence that
+pass 2 runs the adaln folds at its own strength.
 
 ## Result — the unmodified LoRA, no stripping
 

@@ -13,7 +13,7 @@
 #   TELA_COMMIT    commit the patch was made for   (default 63118a0963d7bd734fa6f07fce010bf032485e5b)
 #   TELA_UPSTREAM  git remote                      (default https://github.com/sfumato-ai/tela.git)
 #   TELA_CUDA_ARCH CUDA architecture               (default: detected from the first CUDA device)
-#   TELA_JOBS      parallel build jobs             (default 4; every core gets SIGTERMed on this tree)
+#   TELA_JOBS      parallel build jobs             (default 4; one job per core can run out of memory on this tree)
 #   TELA_SRC       source checkout                 (default ../tela)
 #   TELA_PREFIX    install prefix                  (default ../.runtime/tela-$TELA_TAG-linux-aarch64)
 #
@@ -26,21 +26,39 @@ PACK="$(dirname "$HERE")"
 TAG="${TELA_TAG:-v0.5.1}"
 COMMIT="${TELA_COMMIT:-63118a0963d7bd734fa6f07fce010bf032485e5b}"
 UPSTREAM="${TELA_UPSTREAM:-https://github.com/sfumato-ai/tela.git}"
-# Detect the CUDA architecture from the first visible device: nvidia-smi reports "12.1",
-# which CMake wants as "121". TELA_CUDA_ARCH overrides it for a build you intend to move.
-detect_arch() {
-  command -v nvidia-smi >/dev/null 2>&1 || return 0
-  nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '. '
-}
-ARCH="${TELA_CUDA_ARCH:-$(detect_arch)}"
 JOBS="${TELA_JOBS:-4}"
 SRC="${TELA_SRC:-$PACK/tela}"
 PREFIX="${TELA_PREFIX:-$PACK/.runtime/tela-$TAG-linux-aarch64}"
+PREFIX="${PREFIX%/}"
 PATCH="$HERE/engine-abi5-adaln-full.patch"
 
 say() { printf '  %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing $1 — $2"; }
+
+# Refuse to touch a TELA_SRC or TELA_PREFIX that is not ours before any download,
+# tool check or removal: a typo like TELA_SRC=/home/me/notes must not delete user files.
+[ -n "$PREFIX" ] || die "TELA_PREFIX must not be /."
+if [ -e "$SRC" ] || [ -L "$SRC" ]; then
+  [ -d "$SRC/.git" ] || die "TELA_SRC=$SRC exists but is not a Tela clone (no .git). Refusing to touch it."
+  need git "install git to verify TELA_SRC=$SRC"
+  remote="$(git -C "$SRC" remote get-url origin 2>/dev/null || true)"
+  case "$remote" in
+    "$UPSTREAM"|"${UPSTREAM%.git}"|*"/tela"|*"/tela.git") ;;
+    *) die "TELA_SRC=$SRC is a git checkout, but its origin is '${remote:-none}', not Tela. Refusing to use it." ;;
+  esac
+fi
+if [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; then
+  [ -f "$PREFIX/bin/tela" ] || die "TELA_PREFIX=$PREFIX exists but is not a Tela runtime (no bin/tela). Refusing to replace it."
+fi
+
+# Detect the CUDA architecture from the first visible device: nvidia-smi reports "12.1",
+# which CMake wants as "121". TELA_CUDA_ARCH overrides it for a build you intend to move.
+detect_arch() {
+  command -v nvidia-smi >/dev/null 2>&1 || return 0
+  nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | sed -n '1p' | tr -d '. '
+}
+ARCH="${TELA_CUDA_ARCH:-$(detect_arch)}"
 
 need git "install git"
 need cmake "install CMake 3.28 or newer (upstream's native/CMakeLists.txt requires 3.28)"
@@ -68,7 +86,6 @@ if [ -d "$SRC/.git" ]; then
   say "reusing the checkout at $SRC"
 else
   say "cloning $TAG from $UPSTREAM"
-  rm -rf "$SRC"
   git clone --depth 1 --branch "$TAG" "$UPSTREAM" "$SRC"
 fi
 
@@ -92,32 +109,50 @@ else
   git -C "$SRC" apply "$PATCH"
 fi
 
-say "configuring (CUDA arch $ARCH)"
-cmake -S "$SRC/native" -B "$SRC/build" "${GENERATOR[@]}" \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CUDA_ARCHITECTURES="$ARCH"
+say "configuring${ARCH:+ (CUDA arch $ARCH)}"
+CONFIGURE=(-S "$SRC/native" -B "$SRC/build" "${GENERATOR[@]}" -DCMAKE_BUILD_TYPE=Release)
+if [ -n "$ARCH" ]; then
+  CONFIGURE+=(-DCMAKE_CUDA_ARCHITECTURES="$ARCH")
+fi
+cmake "${CONFIGURE[@]}"
 
 say "building with $JOBS jobs — this takes a while on a cold machine"
 cmake --build "$SRC/build" --parallel "$JOBS"
 
 say "installing into $PREFIX"
-# Install the WHOLE runtime. bin/tela and lib/libh3.so carry the ABI version independently, so a
-# hand-copied library beside an old binary reports the wrong ABI and the caller rejects it.
-rm -rf "$PREFIX"
-cmake --install "$SRC/build" --prefix "$PREFIX"
+# Install the WHOLE runtime into a sibling staging directory first, so a failed install never
+# replaces a working runtime. bin/tela and lib/libh3.so carry the ABI version independently, so
+# a hand-copied library beside an old binary reports the wrong ABI and the caller rejects it.
+STAGE="${PREFIX}.staging"
+mkdir -p "$(dirname "$PREFIX")"
+rm -rf "$STAGE"
+cmake --install "$SRC/build" --prefix "$STAGE"
 
 # The runtime header must ship the same ABI as the library, or a caller reading the header
 # computes an ABI-4 struct layout against an ABI-5 library.
-mkdir -p "$PREFIX/include/h3"
-cp "$SRC/native/include/h3/engine.h" "$PREFIX/include/h3/engine.h"
-grep -q 'H3_ABI_VERSION 5u' "$PREFIX/include/h3/engine.h" \
+mkdir -p "$STAGE/include/h3"
+cp "$SRC/native/include/h3/engine.h" "$STAGE/include/h3/engine.h"
+grep -q 'H3_ABI_VERSION 5u' "$STAGE/include/h3/engine.h" \
   || die "the installed header does not declare ABI 5 — the patch did not reach native/include/h3/engine.h"
 
 for f in bin/tela lib/libh3.so assets/qwen2-tokenizer/vocab.json assets/h3-act-scales.safetensors presets/default.txt; do
-  [ -f "$PREFIX/$f" ] || die "install incomplete: $PREFIX/$f is missing"
+  [ -f "$STAGE/$f" ] || die "install incomplete: $STAGE/$f is missing"
 done
 
 say "verifying"
-"$PREFIX/bin/tela" --version | sed 's/^/  /'
+"$STAGE/bin/tela" --version | sed 's/^/  /'
+
+if [ -e "$PREFIX" ] || [ -L "$PREFIX" ]; then
+  OLD="${PREFIX}.old"
+  rm -rf "$OLD"
+  mv "$PREFIX" "$OLD"
+  if ! mv "$STAGE" "$PREFIX"; then
+    mv "$OLD" "$PREFIX"
+    die "could not move the new runtime into $PREFIX; the previous runtime was restored"
+  fi
+  rm -rf "$OLD"
+else
+  mv "$STAGE" "$PREFIX"
+fi
 say "done — runtime in $PREFIX"
 say "point a caller at it with: export TELA_EXECUTABLE=$PREFIX/bin/tela"

@@ -14,7 +14,7 @@ SEGMENT_KINDS = ("text", "cond", "cond_audio", "ref_img", "ref_audio", "audio", 
 def h3_audio_steps(frames: int) -> int:
     if frames < 1:
         raise ValueError("H3 video frame count must be positive.")
-    return max(1, (frames * 5) // 3)
+    return max(1, round(frames / H3_FPS * H3_AUDIO_LATENT_HZ))
 
 
 def silent_audio(frames: int, sample_rate: int = DEFAULT_AUDIO_RATE) -> dict:
@@ -85,7 +85,7 @@ def make_start(clean, sigma, seed, *, generator=None):
 def split_latents(samples):
     latents = samples["samples"]
     if samples.get("noise_mask") is not None:
-        raise ValueError("Tela Refine Latent refines the full frame. Remove the input noise mask.")
+        raise ValueError("Refining an H3 latent takes the full frame. Remove the input noise mask.")
     video, audio = latents.tensors if latents.is_nested else (latents, None)
     if video.ndim != 5 or video.shape[0] != 1 or video.shape[1] != 24:
         raise ValueError("Tela refine needs one H3 video latent shaped [1, 24, T, H, W].")

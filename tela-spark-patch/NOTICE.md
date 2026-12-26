@@ -5,10 +5,14 @@
 source and no Tela binaries** — only the patch file that marks the changes, and
 `ENGINE_PATCHES.md` explains each one.
 
-## This patch is MIT
+## The patch follows Tela's licence, not MIT
 
-The patch, like the rest of this pack, is this project's own work and is published under the MIT
-licence in the repository's [`LICENSE`](../LICENSE). Use it for anything, commercial included.
+The nodes, the installer and the tests are this project's own work and are published under the MIT
+licence in the repository's [`LICENSE`](../LICENSE). The patch is different: it modifies Tela and
+quotes its source, so it is a modification of Tela and is covered by Tela's licence. For the pinned
+`v0.5.1` that licence permits use, modification and redistribution for non-commercial purposes only,
+and requires redistributed modifications to stay under it. Commercial use of the patch, or of a
+runtime built from it, needs a commercial licence from Sfumato AI.
 
 ## Tela's own licence is not MIT — read it
 

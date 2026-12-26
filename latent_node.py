@@ -1,4 +1,4 @@
-"""A Pika Ref2VA render that can feed the native H3 latent upscaler."""
+"""A Ref2VA render whose latent can feed the native H3 latent upscaler."""
 
 import json
 from pathlib import Path
@@ -9,22 +9,15 @@ import folder_paths
 import numpy as np
 import torch
 from comfy import model_management
-from comfy_api.latest import io
 
 from .backend import (
-    H3_FPS, LoRA, ensure_temp_root, find_executable, find_h3_library, make_comfy_progress_callback,
+    H3_FPS, ensure_temp_root, find_executable, find_h3_library, make_comfy_progress_callback,
     prepare_vram_for_subprocess, reference_frame_indices, run_output_process, runtime_root, tela_subprocess_env,
-    validate_guide_frames, validate_reference_inputs,
+    validate_guide_frames,
 )
 from .nodes import (
-    AUDIO_VAE, ENCODER, MISSING_CHECKPOINT, VIDEO_VAE, TelaLoRAStack, checkpoint_names,
-    collect_reference_pictures, collect_reference_videos, find_weight,
-    ordered_reference_pictures, ref2va_inputs, reference_audio_samples, resolve_weight,
-    save_reference,
+    AUDIO_VAE, ENCODER, VIDEO_VAE, reference_audio_samples, resolve_weight, save_reference,
 )
-
-
-PIKA_REF2VA = "pika_h3_flex_ref2va_v1_bf16.safetensors"
 
 
 def video_at_h3_fps(components):
@@ -42,7 +35,7 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
                     video_shift=12.0, audio_mode="generate", text_encoder="auto", video_vae="auto", audio_vae="auto",
                     vae_tileshare=False, force_single_pass=False,
                     attention="auto", sparse_attention="off", qkv_chunk="auto",
-                    spark="on", spark_warmup=0.2, spark_min_rows=12288, spark_topk=0.2):
+                    spark="on", spark_warmup=0.2, spark_min_rows=12288, spark_topk=0.2, upscaling=None):
     executable = find_executable()
     library = find_h3_library(executable)
     tokenizer = runtime_root(executable) / "assets" / "qwen2-tokenizer"
@@ -63,6 +56,7 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
         # socket, kept so saved graphs still resolve.
         videos = [v for v in (*reference_videos, reference_video) if v is not None]
         guides = []
+        first_guide_sound = None
         for index, video in enumerate(videos):
             components = video.get_components()
             guide = work / f"guide_{index}.npy"
@@ -74,6 +68,8 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
             # index-paired, as in ComfyUI's node: ref_video_audio_N overrides ref_video_N's track
             if guide_sounds and guide_sounds.get(index) is not None:
                 sound = guide_sounds[index]
+            if index == 0:
+                first_guide_sound = sound
             if sound is not None:
                 guide_audio = work / f"guide_audio_{index}.npy"
                 np.save(guide_audio, reference_audio_samples(sound).numpy(), allow_pickle=False)
@@ -87,7 +83,7 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
                 media.update(guide_sound=guides[0]["guide_sound"],
                              guide_sound_rate=guides[0]["guide_sound_rate"])
             if reference_audio is None:
-                reference_audio = videos[0].get_components().audio
+                reference_audio = first_guide_sound
         if reference_audio is not None:
             sound = work / "audio.npy"
             np.save(sound, reference_audio_samples(reference_audio).numpy(), allow_pickle=False)
@@ -139,6 +135,7 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
             **media,
             "engine_options": engine_options or {},
             "refmod": refmod or "",
+            "upscaling": upscaling,
         }), encoding="utf-8")
         worker = Path(__file__).resolve().with_name("latent_worker.py")
         prepare_vram_for_subprocess(model_management)
@@ -149,6 +146,10 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
                 output, model_management.throw_exception_if_processing_interrupted, description,
                 progress_file=progress_file, on_progress=make_comfy_progress_callback(),
                 env=tela_subprocess_env(executable, library=library),
+                # Tag the lines so a two-pass render's log says which pass they came from. A job that
+                # upscales runs both passes in this one process, so it names a label per pass and the
+                # backend picks the one the worker reports.
+                pass_label=("[Pass 1]", "[Pass 2]") if upscaling else "[Pass 1]",
             )
             with np.load(output, allow_pickle=False) as data:
                 latent = {"samples": torch.from_numpy(data["latent"]).unsqueeze(0)}

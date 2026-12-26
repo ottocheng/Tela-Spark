@@ -31,7 +31,7 @@ class TelaRefineRequestTest(unittest.TestCase):
         self.assertEqual(video_geometry(torch.empty(1, 24, 22, 54, 30)), (480, 864, 73))
 
     def test_sampling_profile_passes_the_sampler_through_and_honours_steps(self):
-        # pika_6 is gone: the schedule is whatever the sampler says, at the requested step count.
+        # The schedule is whatever the sampler says, at the requested step count.
         sampler, sigmas = sampling_profile("euler", 4, 1.0)
         self.assertEqual(sampler, "euler")
         self.assertEqual(len(sigmas), 5)
@@ -65,11 +65,13 @@ class TelaRefineRequestTest(unittest.TestCase):
         self.assertFalse(torch.allclose(rows[:2], rows[2:]))
 
     def test_fit_audio_to_frames_trims_and_pads_to_video_duration(self):
+        # ComfyUI's temporal_shape rounds frame_count / 24 * 40 (AUDIO_LATENT_FPS).
         self.assertEqual(h3_audio_steps(39), 65)
         self.assertEqual(h3_audio_steps(56), 93)
-        self.assertEqual(h3_audio_steps(73), 121)
+        self.assertEqual(h3_audio_steps(73), 122)
+        self.assertEqual(h3_audio_steps(124), 207)
 
-        long_clip = {"waveform": torch.ones((1, 2, 100000)), "sample_rate": 32000}
+        long_clip = {"waveform": torch.ones((1, 2, 200000)), "sample_rate": 32000}
         trimmed_39 = fit_audio_to_frames(long_clip, frames=39)
         self.assertEqual(tuple(trimmed_39["waveform"].shape), (1, 2, 52000))
 
@@ -78,17 +80,29 @@ class TelaRefineRequestTest(unittest.TestCase):
         self.assertEqual(tuple(trimmed_56["waveform"].shape), (1, 2, 74400))
         self.assertEqual((trimmed_56["waveform"].shape[-1] + 799) // 800, 93)
 
+        trimmed_73 = fit_audio_to_frames(long_clip, frames=73)
+        self.assertEqual(tuple(trimmed_73["waveform"].shape), (1, 2, 97600))
+        trimmed_124 = fit_audio_to_frames(long_clip, frames=124)
+        self.assertEqual(tuple(trimmed_124["waveform"].shape), (1, 2, 165600))
+
         short_clip = {"waveform": torch.ones((1, 2, 1000)), "sample_rate": 32000}
         padded = fit_audio_to_frames(short_clip, frames=39)
         self.assertEqual(tuple(padded["waveform"].shape), (1, 2, 52000))
         self.assertEqual(float(padded["waveform"][0, 0, -1]), 0.0)
+        self.assertEqual(tuple(fit_audio_to_frames(short_clip, frames=124)["waveform"].shape),
+                         (1, 2, 165600))
 
         silence = silent_audio(frames=56)
         self.assertEqual(tuple(silence["waveform"].shape), (1, 2, 74400))
         self.assertEqual(silence["sample_rate"], 32000)
+        self.assertEqual(tuple(silent_audio(frames=73)["waveform"].shape), (1, 2, 97600))
 
         padded_latent = torch.ones((1, 32, 2, 94))
         self.assertEqual(tuple(align_audio_latent(padded_latent, frames=56).shape), (1, 32, 2, 93))
+        aligned_73 = torch.ones((1, 32, 2, 121))
+        self.assertEqual(tuple(align_audio_latent(aligned_73, frames=73).shape), (1, 32, 2, 122))
+        aligned_124 = torch.ones((1, 32, 2, 206))
+        self.assertEqual(tuple(align_audio_latent(aligned_124, frames=124).shape), (1, 32, 2, 207))
 
     def test_build_request_follows_packed_layout_segment_order(self):
         import types
