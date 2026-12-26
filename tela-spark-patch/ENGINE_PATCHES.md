@@ -170,7 +170,7 @@ Verified on a fresh seed at 0.33 MP: FL2VA produces a clean clip whose first fra
 picture, and Ref2VA with the fusion turbo LoRA still attaches 208 factor pairs and renders
 unchanged.
 
-**8. `options.h` + `options.cpp` + `stages.h` + `pipeline.cpp` — `--canvas-latent`, `--canvas-strength`, `--pass1-latent-out`**
+**8. `options.h` + `options.cpp` + `pack.h` + `pack.cpp` + `stages.h` + `pipeline.cpp` — `--canvas-latent`, `--canvas-strength`, `--pass1-latent-out`**
 
 Motion-context chaining normally pins the previous clip's *pixels*, which costs a VAE round trip per
 link — measured as a uniform ~8 luma loss per join, so a chain darkens monotonically. With
@@ -237,7 +237,7 @@ tensor data touched — and every `lora::open()` call site passes
 
 A 2K render used to be two engine processes: pass 1 through the ctypes worker, pass 2 through
 `tela render --request`, each loading the 21.5 GB of weights, and pass 1 decoding 768P pixels that
-were then thrown away. Four string options (ABI stays 5) make `h3_render` do both passes and decode
+were then thrown away. Five string options (ABI stays 5) make `h3_render` do both passes and decode
 once:
 
 | option | default | meaning |

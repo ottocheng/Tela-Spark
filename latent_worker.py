@@ -172,7 +172,7 @@ def video_shape(width, height, frames, latent_floats):
 def read_latent(path, shape):
     """The "latent" tensor of the float32 safetensors file the engine wrote: pass 1's latent, for a chain.
 
-    Read with the standard library alone, because this process loads the engine and nothing of ComfyUI."""
+    Read by hand, without safetensors: this process loads the engine and nothing of ComfyUI."""
     import numpy as np
 
     with open(path, "rb") as handle:

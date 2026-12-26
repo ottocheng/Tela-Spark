@@ -1,15 +1,20 @@
-"""Carry the tail of the previous clip into the next generation as a reference video.
+"""Motion-context chains: carry the tail of the previous clip into the next generation, then trim it off.
 
-MiniMax's Motion Context pins a run of frames from the previous clip as never-denoised
-conditioning rows at the head of the new clip, then trims them off the delivered result. Tela's
-guide video reaches the same place by a different route: pack.cpp emits it as `Kind::ref_img`
-into `cond_video`, and dit.cpp reads that buffer with no noise_scaling applied, so the guide is
-clean conditioning the DiT cross-attends to. What it does not do is place those frames at the
-head of the output, so there is nothing to trim — the continuation is semantic, not literal.
+MiniMax's Motion Context pins a run of frames from the previous clip as never-denoised rows at the
+head of the new clip, so the new clip continues from poses that already exist, and takes them off
+the delivered result. Tela has no such node; its canvas + mask path does the job when the canvas is
+the previous clip's own latent:
 
-The frames still have to cross runs. ComfyUI has no memory between queue items, so the tail of
-clip N has to reach disk before clip N+1 can read it. These two nodes are that bridge: Save
-writes the tail of the sampler's decoded frames, Load reads it back for `ref_video_0`.
+    MC: Save clip latent    writes the latent the sampler's FIRST pass sampled, as safetensors
+    MC: Build canvas latent  cuts the carried rows out of that file into a canvas on the grid the
+                             next clip's pass 1 samples (a latent cannot be resized)
+    MC: Build mask           black over exactly the carried span
+    MC: Trim pinned head     takes the carried span off the saved video
+
+ComfyUI has no memory between queue items, so `latent_path` is a field you type the previous run's
+path into. The canvas node decides and the other two follow it through `canvas_latent_path`: when
+it found nothing to carry — no previous clip, a blank path, a missing file, carried frames 0 (a
+cut) — nothing is pinned and nothing trimmed, and the render starts from the empty latent.
 """
 
 import logging

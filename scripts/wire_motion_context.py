@@ -7,14 +7,16 @@ In every workflow that has the three motion-context nodes this:
   * links MC: Build canvas latent . canvas_latent_path into MC: Build mask and MC: Trim pinned head, so
     they do nothing when it found no canvas. The first clip of a chain, a path whose run has not
     happened yet and the switched-off node then all render plain, from the empty latent.
-  * feeds tail_frames, pin_frames and trim_frames from one Int node, so the saved video always has
-    exactly the carried head taken off it. 0 there is a cut: nothing carried, nothing trimmed.
+  * feeds tail_frames, pin_frames and trim_frames from one Int node — the node already feeding
+    `tail_frames` is kept — so the saved video always has exactly the carried head taken off it.
+    0 there is a cut: nothing carried, nothing trimmed.
   * feeds both `frames` from whatever feeds the empty latent's length, when there is such a node, so
     a changed duration cannot leave the canvas built for another clip.
 
-Wires are matched by input name and nothing is removed. The nodes have to list the inputs they have
-now, so run scripts/resync_workflows.py on an older workflow first. With no arguments this wires the
-examples shipped in this repository.
+Wires are matched by input name; one of these inputs already wired from elsewhere is re-wired here.
+The editor's node counter (`last_node_id`) is kept above every node id. The nodes have to list the
+inputs they have now, so run scripts/resync_workflows.py on an older workflow first. With no
+arguments this wires the examples shipped in this repository.
 """
 import argparse
 import json
@@ -26,6 +28,8 @@ DEFAULT_TARGETS = [os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-Ref2V
 
 CANVAS, MASK, TRIM = "TelaSparkMotionContextCanvasLatent", "TelaSparkMotionContextMask", "TelaSparkMotionContextTrim"
 NUMBER, LENGTH_OWNER = "PrimitiveInt", "EmptyMiniMaxH3LatentAV"
+# The Canvas node's widget order, to read a saved value from a workflow that has no named ones.
+CANVAS_WIDGETS = ("latent_path", "frames", "tail_frames", "enabled", "geiru_drop")
 
 
 def fed(workflow, node, name):
@@ -83,6 +87,8 @@ def wire(workflow):
 
     carried = fed(workflow, canvas, "tail_frames")
     if carried is None:
+        named, positional = canvas.get("widgets_values_named") or {}, canvas.get("widgets_values") or []
+        tail = CANVAS_WIDGETS.index("tail_frames")
         number = {
             "id": max(int(node["id"]) for node in workflow["nodes"]) + 1, "type": NUMBER,
             "pos": [canvas["pos"][0] - 430, canvas["pos"][1]], "size": [300, 90], "flags": {},
@@ -91,7 +97,7 @@ def wire(workflow):
             "inputs": [{"localized_name": "value", "name": "value", "type": "INT", "widget": {"name": "value"}, "link": None}],
             "outputs": [{"localized_name": "INT", "name": "INT", "type": "INT", "slot_index": 0, "links": []}],
             "properties": {"Node name for S&R": NUMBER},
-            "widgets_values": [(canvas.get("widgets_values_named") or {}).get("tail_frames", 22)],
+            "widgets_values": [named.get("tail_frames", positional[tail] if len(positional) > tail else 22)],
         }
         workflow["nodes"].append(number)
         carried = (number, 0)
@@ -109,6 +115,10 @@ def wire(workflow):
         for target in (canvas, mask):
             if _link(workflow, length[0], length[1], target, "frames", "INT", widget=True):
                 wired.append(f"{target['type'].removeprefix('TelaSparkMotionContext')}.frames <- the clip length")
+    highest = max(int(node["id"]) for node in workflow["nodes"])
+    if int(workflow.get("last_node_id", 0)) < highest:
+        workflow["last_node_id"] = highest
+        wired.append(f"last_node_id raised to {highest}")
     return wired
 
 

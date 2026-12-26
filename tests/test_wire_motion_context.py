@@ -103,6 +103,42 @@ class WireMotionContextTest(unittest.TestCase):
         snapshot = json.dumps(workflow, sort_keys=True)
         self.assertEqual(wire_motion_context.wire(workflow), [], "a second run has nothing left to wire")
         self.assertEqual(json.dumps(workflow, sort_keys=True), snapshot)
+        self.assertGreaterEqual(workflow["last_node_id"], max(node["id"] for node in workflow["nodes"]),
+                                "the editor allocates ids from last_node_id: a node above it collides with the next one added")
+
+    def test_a_workflow_wired_before_the_counter_was_kept_is_repaired(self):
+        workflow = mc_workflow()
+        wire_motion_context.wire(workflow)
+        workflow["last_node_id"] = 6
+        links = json.dumps(workflow["links"], sort_keys=True)
+        report = wire_motion_context.wire(workflow)
+        self.assertEqual(workflow["last_node_id"], max(node["id"] for node in workflow["nodes"]))
+        self.assertTrue(any("last_node_id" in line for line in report), "the repair is reported, so the file is written")
+        self.assertEqual(json.dumps(workflow["links"], sort_keys=True), links, "no wire is touched")
+
+    def test_a_wire_from_elsewhere_on_one_of_these_inputs_is_replaced(self):
+        workflow = mc_workflow()
+        mask = next(node for node in workflow["nodes"] if node["id"] == 15)
+        switch = next(node for node in workflow["nodes"] if node["id"] == 19)
+        pin = next(entry for entry in mask["inputs"] if entry["name"] == "pin_frames")
+        workflow["links"].append([7, 19, 0, 15, 1, "BOOLEAN"])
+        pin["link"] = 7
+        switch["outputs"][0]["links"].append(7)
+        wire_motion_context.wire(workflow)
+        number, slot = fed(workflow, 15, "pin_frames")
+        self.assertEqual((number["type"], slot), ("PrimitiveInt", 0))
+        self.assertNotIn(7, [link[0] for link in workflow["links"]], "the old wire is gone from the link table")
+        self.assertNotIn(7, switch["outputs"][0]["links"], "and from the output that used to carry it")
+        self.assertNotEqual(pin["link"], 7)
+
+    def test_the_carried_number_comes_from_the_positional_widget_when_there_are_no_named_values(self):
+        workflow = mc_workflow()
+        canvas = next(node for node in workflow["nodes"] if node["id"] == 14)
+        canvas.pop("widgets_values_named")
+        canvas["widgets_values"] = ["", 90, 39, True, False]
+        wire_motion_context.wire(workflow)
+        number, _slot = fed(workflow, 14, "tail_frames")
+        self.assertEqual(number["widgets_values"], [39], "not the default 22")
 
     def test_a_workflow_without_the_canvas_node_is_left_alone(self):
         workflow = mc_workflow()

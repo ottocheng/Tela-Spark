@@ -202,9 +202,10 @@ Tela-Spark Resolution ──▶ width / height                          (Ref2VA 
 ```
 
 with `max(5, round(a*24)) + (5 - (max(5, round(a*24)) % 17)) % 17`, so 5 s becomes 124 frames.
-**The canvas and mask nodes carry their own `frames` value** — if you change the duration, set
-`MC Build canvas latent.frames` and `MC Mask.frames` to the same number or the pinned rows land in the wrong
-place.
+**Both MC nodes take `frames` from the clip length in the shipped examples** — wired from the node
+that feeds the empty latent's `length`, as `scripts/wire_motion_context.py` does. In a workflow saved
+before 2026-12-27 they are separate widgets: set `MC Build canvas latent.frames` and
+`MC Mask.frames` to the frame count, or the engine refuses the canvas by row count.
 
 An image-to-video workflow is the FL2VA sampler with `first_frame` wired and `last_frame` left
 empty. There is no separate I2V model type.
@@ -347,7 +348,9 @@ Rules that matter:
 - **A latent cannot be resized.** `MC Save clip latent` writes the latent the *first pass* sampled
   (the 768P one of a 2K render), because that is the grid the next clip's pass 1 samples again. The
   engine refuses a canvas on any other grid. A clip rendered before this saved its 2K latent: render
-  it again before chaining from it.
+  it again before chaining from it. The node needs the sampler's `start_from` on `empty latent`:
+  refining an input latent has no first pass, so the node would save the 2K latent, which the engine
+  then refuses.
 - **At 2K the carried head is there to continue from, not to show.** Pass 1 pins the carried rows
   exactly on the 768P grid and pass 2 pins them again, so the clip follows the previous one's exact
   frames. A pinned row is never refined, so at 2K the head is the raw enlargement of the 768P rows
