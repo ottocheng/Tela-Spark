@@ -106,21 +106,28 @@ class TelaLatentTest(unittest.TestCase):
             options = latent_worker.generation_options(dict(base, video_vae=vae_fp16))
             self.assertIn("quant=vae-video-enc=fp16", options)
 
-    def test_a_packed_int4_checkpoint_is_left_to_the_engine_to_detect(self):
-        # W4A4 weights are packed into uint8 `.q_weight` tensors. Read as "uint8 codes" they would get
-        # quant=dit=nvfp4, which the engine refuses for an INT4 checkpoint; NVFP4 is told apart by its
-        # fp8 block scales. With no override the engine detects both formats itself.
+    def test_packed_checkpoints_are_left_to_the_engine_to_detect(self):
+        # A W4A4 checkpoint keeps its codes in uint8 `.q_weight` tensors and its other weights in bf16;
+        # NVFP4 keeps uint8 `.weight` codes with fp8 block scales. Neither may be sent quant=dit=bf16
+        # (the engine refuses it for a pre-quantized checkpoint) nor quant=dit=nvfp4 unless it is NVFP4.
         with tempfile.TemporaryDirectory() as folder:
             files = pathlib.Path(folder)
-            int4 = str(_weights(files / "model.safetensors", {"blocks.0.proj.q_weight": "U8", "blocks.0.proj.q_scale": "F32"}))
-            packed_without_scales = str(_weights(files / "model.safetensors", {"blocks.0.proj.weight": "U8"}))
-            for checkpoint in (int4, packed_without_scales):
+            int4 = str(_weights(files / "int4.safetensors", {"blocks.0.proj.q_weight": "U8", "blocks.0.proj.w_scale": "F16",
+                                                            "embed_tokens.weight": "BF16"}))
+            packed_without_scales = str(_weights(files / "packed.safetensors", {"blocks.0.proj.weight": "U8"}))
+            nvfp4 = str(_weights(files / "nvfp4.safetensors", {"blocks.0.proj.weight": "U8",
+                                                              "blocks.0.proj.weight_scale": "F8_E4M3",
+                                                              "blocks.0.proj.weight_scale_2": "F32"}))
+            for name, expected in ((int4, "packed"), (packed_without_scales, "packed"), (nvfp4, "u8")):
+                with self.subTest(file=pathlib.Path(name).name):
+                    self.assertEqual(latent_worker.weight_codes(name), expected)
+            for checkpoint, expected in ((int4, []), (packed_without_scales, []), (nvfp4, ["quant=dit=nvfp4"])):
                 with self.subTest(checkpoint=pathlib.Path(checkpoint).name):
                     options = latent_worker.generation_options(dict(
                         checkpoint=checkpoint, text_encoder="E:/encoder.safetensors", video_vae="F:/v_int8.safetensors",
                         audio_vae="F:/audio.safetensors", tokenizer="F:/assets/tokenizer", vram_budget="12gb",
                         sampler="euler", knots="1,0", loras=[]))
-                    self.assertEqual([o for o in options if o.startswith("quant=dit=")], [])
+                    self.assertEqual([o for o in options if o.startswith("quant=dit=")], expected)
 
     def test_precision_falls_back_to_the_file_name_when_the_header_cannot_be_read(self):
         base = dict(checkpoint="E:/x.safetensors", text_encoder="E:/encoder.safetensors", video_vae="F:/video.safetensors",

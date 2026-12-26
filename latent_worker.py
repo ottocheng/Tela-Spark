@@ -171,7 +171,7 @@ def video_shape(width, height, frames, latent_floats):
 
 def weight_codes(path):
     """How a safetensors file stores its weights: "i8" for int8 codes, "u8" for NVFP4 (packed uint8 codes
-    with fp8 block scales), "packed" for uint8 codes without them (INT4 and the like), "" for none, None
+    with fp8 block scales), "packed" for other packed codes (W4A4 keeps them in `.q_weight`), "" for none, None
     when the header cannot be read. A packed file gets no override: the engine tells those formats apart
     itself. The header alone is read, so this costs no load."""
     try:
@@ -180,9 +180,10 @@ def weight_codes(path):
             header = json.loads(handle.read(header_bytes))
     except (OSError, ValueError, struct.error):
         return None
-    weights = {tensor.get("dtype") for name, tensor in header.items()
-               if name.endswith(".weight") and not name.endswith(".q_weight")}
-    scales = {tensor.get("dtype") for name, tensor in header.items() if name.endswith(".weight_scale")}
+    dtype_of = lambda suffix: {tensor.get("dtype") for name, tensor in header.items() if name.endswith(suffix)}
+    weights, scales = dtype_of(".weight"), dtype_of(".weight_scale")
+    if "U8" in dtype_of(".q_weight"):  # W4A4: packed int4 codes beside bf16 weights
+        return "packed"
     if "U8" in weights:
         return "u8" if "F8_E4M3" in scales else "packed"
     return "i8" if "I8" in weights else ""

@@ -226,7 +226,7 @@ class SamplerNodeTest(unittest.TestCase):
 
     def test_attention_defaults_to_fp4(self):
         # A/B on a GB10 (4-step turbo fusion LoRA, 124 frames): fp4 attention was 1.11x faster end to end
-        # than fp8 and as sharp; the NVFP4 DiT was faster too but softened edges, so the bf16 DiT
+        # than fp8 and as sharp; the NVFP4 DiT was faster too but softened edges, so the int8 ConvRot DiT
         # stays. fp4 needs Blackwell (sm_120/121).
         for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
             with self.subTest(node=node.__name__):

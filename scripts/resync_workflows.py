@@ -112,7 +112,10 @@ def add_new_widgets(node, order, defaults):
     named, positional = node.get("widgets_values_named"), node.get("widgets_values")
     if not isinstance(named, dict):
         return
-    aligned = isinstance(positional, list) and len(positional) == len(named)
+    # The positional array is rebuilt from the named values only when it cannot hold a value the named
+    # ones lack: same length (the two agree), or shorter (stale). A longer one may carry the user's real
+    # value for a widget missing from `named`, which filling in a default would overwrite.
+    rebuild = isinstance(positional, list) and len(positional) <= len(named)
     for name in order:
         if name not in named and name in defaults:
             named[name] = defaults[name]
@@ -123,7 +126,7 @@ def add_new_widgets(node, order, defaults):
     if list(ordered) != list(named):
         named.clear()
         named.update(ordered)
-    if isinstance(positional, list) and (aligned or all(name in named for name in order if name in defaults)):
+    if rebuild:
         positional[:] = [named[name] for name in widgets]
 
 

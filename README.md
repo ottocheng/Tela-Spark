@@ -148,17 +148,18 @@ ComfyUI's default model folders. Input-latent refinement on the ComfyUI side and
 both encode with ComfyUI's copy of the VAE and need the FP16 video VAE: `sampler_node.load_vae`
 raises if ComfyUI cannot load the selected VAE directly, which is the case for the int8 video VAE.
 
-**Precision follows the file you pick.** Tela recognises NVFP4 and INT4 checkpoints by content and runs
-any other unquantized checkpoint at its int8 default; its reference encoder is int8 whatever the VAE
-file. The pack reads each file's tensors and says what it is: a bf16 checkpoint gets `quant=dit=bf16`
-— true bf16, at about twice the resident weights and 1.5× the DiT time of its int8 build — and a VAE
-that is not an int8 build gets `quant=vae-video-enc=fp16`. The int8 ConvRot build is the one listed
-because the bf16 build of the same model needs 40.7 GB resident: on a 128 GB machine a full-length
-2K job on it was OOM-killed. Decoding is int8 only, so a non-int8 VAE decodes with the int8 build
-above, which is why both are listed. The int8 reference encoder is not reproducible run to run —
-every reference latent differs by about 2 %, which the sampler amplifies into a different clip —
-while fp16 encoding, the text encoder, the sampler and the int8 decoder are bit-for-bit
-reproducible.
+**Precision follows the file you pick.** Tela's own default for a checkpoint is int8 unless it
+recognises the file as NVFP4 or INT4 by content, and its reference encoder is int8 whatever the VAE
+file. The pack reads each file's tensors and says what it is: an unquantized checkpoint (bf16, fp16
+or fp32 — all three run as bf16) gets `quant=dit=bf16`, at about twice the resident weights and 1.5×
+the DiT time of its int8 build; NVFP4 and packed INT4 are left to Tela's own detection; an int8
+build needs nothing. A VAE that is not an int8 build gets `quant=vae-video-enc=fp16`. The int8
+ConvRot build is the one listed because the bf16 build of the same model needs 40.7 GB resident: on
+a 128 GB machine a full-length 2K job on it was OOM-killed. Decoding is int8 only, so a non-int8
+VAE decodes with the int8 build above, which is why both are listed. The int8 reference encoder is
+not reproducible run to run — every reference latent differs by about 2 %, which the sampler
+amplifies into a different clip — while fp16 encoding, the text encoder, the sampler and the int8
+decoder are bit-for-bit reproducible.
 
 lightx2v publishes **no FL2VA fusion LoRA** — their Turbo-Fusion repository is Ref2V-only. For FL2V
 the few-step weights are the turbo LoRAs, and the 4-step v1.0 above is the one ComfyUI's own docs
@@ -356,15 +357,14 @@ wrong place.
 Rules that matter:
 
 - **Polarity is black / 0 = pin, white / 255 = sample.** The mask is an mp4, so it may vary per frame.
-- **Canvas length must be `17 × n + 5`**, at least as long as the render, and `pin_frames` must
-  match the tail the canvas received.
+- **Canvas length is the render's own frame count** — `17 × n + 5` — and `pin_frames` must equal
+  the canvas node's `tail_frames`. The engine refuses a canvas built for another frame count.
 - **The canvas is the delivered video, on the pass-1 grid.** `video_path` on `MC Build Canvas`
   takes the previous clip's saved mp4 (the trimmed one is fine: its tail is the clip's real tail).
-  The node reads its last carried frames plus the 17 the Geiru drop removes (rounded up to a whole
-  number of latent steps), resizes them to the
-  pass-1 size for the clip's shape (`1344×768`, `768×1344` or `768×768`) and re-encodes them with
-  ComfyUI's copy of the FP16 video VAE. The engine refuses a canvas on any other grid: a latent
-  cannot be resized. A missing file carries nothing.
+  The node reads the carried frames (plus 17 with the Geiru drop), rounded up to a whole number of
+  latent steps, resizes them to the pass-1 size for the clip's shape (`1344×768`, `768×1344` or
+  `768×768`) and re-encodes them with ComfyUI's copy of the FP16 video VAE. The engine refuses a
+  canvas on any other grid: a latent cannot be resized. A missing file carries nothing.
 - **At 2K the carried head is there to continue from, not to show.** Pass 1 pins the carried rows
   exactly on the 768P grid and pass 2 pins them again, so the clip follows the previous one's exact
   frames. A pinned row is never refined, so at 2K the head is the raw enlargement of the 768P rows
@@ -373,10 +373,12 @@ Rules that matter:
   0.5 re-draw the pose, and the generated frames follow the new one.
 - **A cut is carried frames 0.** The clip then renders standalone, on its own timeline. With frames
   carried, open the prompt on the carried frame's framing — pinned frames are not a suggestion, and
-  the model merges them with whatever the prompt describes — and expect every timestamp 22 frames
-  (0.92 s) later than written, because the carried head takes that long. A shot whose prompt opens
-  on a new shot is therefore a cut: chained, the two shots merge and its first two seconds come out
-  soft (measured, same prompt and seed: sharpness 25–50 chained against 53–92 as a cut).
+  the model merges them with whatever the prompt describes. The prompt's clock starts at the carried
+  head, and the head is trimmed off: with 22 carried, an event written at 3.0 s appears at 2.08 s in
+  the delivered clip, and anything written in the first 0.92 s never shows — so write each event
+  0.92 s later than where you want it. A shot whose prompt opens on a new shot is therefore a cut:
+  chained, the two shots merge and its first two seconds come out soft (measured, same prompt and
+  seed: sharpness 25–50 chained against 53–92 as a cut).
 - **Audio is not pinned.** Only the picture is a literal continuation. `source_audio` forces the
   *whole* soundtrack, which is not the same thing — do not present it as audio continuity.
 - **`canvas_strength` below 1.0** blends the pinned rows toward noise so the model regenerates the
@@ -487,8 +489,8 @@ so a bare system Python will fail at import:
 ```bash
 cd ComfyUI/custom_nodes/Tela-Spark
 <ComfyUI python> -m pytest -q          # or: -m unittest discover -s tests
-<ComfyUI python> scripts/resync_workflows.py --dry-run   # the examples line up with the node schemas
-<ComfyUI python> install.py --check                         # the runtime is built from the shipped patch
+<ComfyUI python> scripts/resync_workflows.py --dry-run    # the examples line up with the node schemas
+<ComfyUI python> install.py --check                        # the runtime is built from the shipped patch
 # after editing the engine: the tree must differ from pristine by exactly the shipped patch
 git -C tela diff | cmp -s - tela-spark-patch/engine-abi5-adaln-full.patch && echo identical
 ```
@@ -506,6 +508,7 @@ git -C tela diff | cmp -s - tela-spark-patch/engine-abi5-adaln-full.patch && ech
 | Killed during load, no error | Out of memory. Lower `vram_budget`. |
 | `model::load: unmapped block exceeds single-block staging buffer` | Rebuild the runtime from this pack's patch. |
 | Render finishes, exit code 137 | The process is OOM-killed during teardown, after writing its output. The file is fine. |
+| ComfyUI restarts by itself and the queue is empty | The Tela worker was OOM-killed and systemd brought the service back; `journalctl --user -u comfyui.service` shows `Failed with result 'oom-kill'`. Resubmit with a smaller checkpoint or a lower `vram_budget`. |
 | Text encoder stops before sampling | v0.4.8 has no `text=w4a8`. Use v0.5.1+ via `TELA_EXECUTABLE`. |
 | Spark banner shown but no speed-up | Spark fell back to dense. Check `spark_fallback` and its `reason=` in the log. |
 | `schedule source=default` in the log | The step schedule never arrived, and the engine used its own 6-step default. |

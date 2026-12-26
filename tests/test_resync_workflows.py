@@ -162,6 +162,13 @@ class ResyncWorkflowsTest(unittest.TestCase):
         self.assertEqual(node["widgets_values_named"], {"frames": 1, "tail_frames": 22, "enabled": True})
         self.assertEqual(node["widgets_values"], [1, 22, True])
 
+    def test_a_positional_array_is_left_alone_when_a_widget_has_no_named_value(self):
+        # Rebuilding from named values would write the schema default over the value the user saved.
+        node = {"widgets_values": [1, 22, False], "widgets_values_named": {"frames": 1, "tail_frames": 22}}
+        resync_workflows.add_new_widgets(node, ["frames", "tail_frames", "enabled"],
+                                         {"frames": 39, "tail_frames": 22, "enabled": True})
+        self.assertEqual(node["widgets_values"], [1, 22, False])
+
     def test_node_schemas_record_each_widgets_saved_type(self):
         canvas = resync_workflows.node_schemas()["TelaSparkMotionContextCanvasLatent"]
         self.assertEqual(canvas["types"], {"frames": "INT", "tail_frames": "INT", "enabled": "BOOLEAN",

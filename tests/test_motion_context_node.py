@@ -403,6 +403,18 @@ class CanvasFromDeliveredVideoTest(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "broken container"):
             motion_context_node._read_tail_frames(pathlib.Path("/out/prev.mp4"), 39)
 
+    def test_a_clip_read_short_stays_too_short_even_if_a_later_read_fails(self):
+        def run(cmd, **_kwargs):
+            if cmd[0] == "ffprobe":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"streams": [{"width": 64, "height": 96}]}), "")
+            if "-sseof" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, bytes(64 * 96 * 3 * 5), b"")   # five frames, read fine
+            return subprocess.CompletedProcess(cmd, 1, b"", b"broken container")
+
+        with patch.object(motion_context_node.subprocess, "run", side_effect=run), \
+                self.assertRaisesRegex(ValueError, "has only 5 frames"):
+            motion_context_node._read_tail_frames(pathlib.Path("/out/prev.mp4"), 39)
+
     def test_read_tail_frames_needs_a_video_long_enough(self):
         with tempfile.TemporaryDirectory() as folder:
             video = pathlib.Path(folder) / "short.mp4"
