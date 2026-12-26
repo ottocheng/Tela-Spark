@@ -170,16 +170,22 @@ def video_shape(width, height, frames, latent_floats):
 
 
 def weight_codes(path):
-    """How a safetensors file stores its `*.weight` tensors: "i8" or "u8" for quantized builds, "" for
-    none, None when the header cannot be read. The header alone is read, so this costs no load."""
+    """How a safetensors file stores its weights: "i8" for int8 codes, "u8" for NVFP4 (packed uint8 codes
+    with fp8 block scales), "packed" for uint8 codes without them (INT4 and the like), "" for none, None
+    when the header cannot be read. A packed file gets no override: the engine tells those formats apart
+    itself. The header alone is read, so this costs no load."""
     try:
         with open(path, "rb") as handle:
             (header_bytes,) = struct.unpack("<Q", handle.read(8))
             header = json.loads(handle.read(header_bytes))
     except (OSError, ValueError, struct.error):
         return None
-    dtypes = {tensor.get("dtype") for name, tensor in header.items() if name.endswith("weight")}
-    return "i8" if "I8" in dtypes else "u8" if "U8" in dtypes else ""
+    weights = {tensor.get("dtype") for name, tensor in header.items()
+               if name.endswith(".weight") and not name.endswith(".q_weight")}
+    scales = {tensor.get("dtype") for name, tensor in header.items() if name.endswith(".weight_scale")}
+    if "U8" in weights:
+        return "u8" if "F8_E4M3" in scales else "packed"
+    return "i8" if "I8" in weights else ""
 
 
 def int8_build(path):

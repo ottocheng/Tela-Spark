@@ -142,6 +142,26 @@ class ResyncWorkflowsTest(unittest.TestCase):
             {"localized_name": "checkpoint", "name": "checkpoint", "type": "COMBO", "link": None, "widget": {"name": "checkpoint"}},
             {"localized_name": "steps", "name": "steps", "type": "INT", "link": None, "widget": {"name": "steps"}}])
 
+    def test_a_widget_input_is_named_the_way_the_node_displays_it(self):
+        # ComfyUI's front-end shows a saved localized_name in place of the definition's: "model", not "checkpoint".
+        schemas = resync_workflows.node_schemas()
+        self.assertEqual(schemas["TelaSparkRef2VASampler"]["names"]["checkpoint"], "model")
+        for saved in ({}, {"localized_name": "checkpoint"}):  # never labelled, or labelled with its id by an older resync
+            with self.subTest(saved=saved):
+                node = {"type": "TelaSparkRef2VASampler", "inputs": [dict(saved, name="checkpoint", type="", link=None)],
+                        "widgets_values": ["m.safetensors"], "widgets_values_named": {"checkpoint": "m.safetensors"}}
+                resync_workflows.resync_node(node, ["checkpoint"], {"checkpoint": "m"}, {"checkpoint": "COMBO"},
+                                             {"checkpoint": "model"})
+                self.assertEqual(node["inputs"][0]["localized_name"], "model")
+
+    def test_a_positional_array_left_out_of_step_is_rebuilt_from_the_named_values(self):
+        # A workflow saved with a positional array shorter than its named values cannot be trusted by
+        # position; when every widget has a named value, the array is rebuilt from them.
+        node = {"widgets_values": [1], "widgets_values_named": {"frames": 1, "tail_frames": 22}}
+        resync_workflows.add_new_widgets(node, ["frames", "tail_frames", "enabled"], {"frames": 39, "tail_frames": 22, "enabled": True})
+        self.assertEqual(node["widgets_values_named"], {"frames": 1, "tail_frames": 22, "enabled": True})
+        self.assertEqual(node["widgets_values"], [1, 22, True])
+
     def test_node_schemas_record_each_widgets_saved_type(self):
         canvas = resync_workflows.node_schemas()["TelaSparkMotionContextCanvasLatent"]
         self.assertEqual(canvas["types"], {"frames": "INT", "tail_frames": "INT", "enabled": "BOOLEAN",

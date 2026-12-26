@@ -67,7 +67,8 @@ def node_schemas():
                 if port["id"] == "seed":
                     widgets.append("control_after_generate")
         schemas[schema.node_id] = {"inputs": [port["id"] for port in inputs], "widgets": widgets,
-                                   "defaults": defaults, "types": types}
+                                   "defaults": defaults, "types": types,
+                                   "names": {port["id"]: port.get("display_name") or port["id"] for port in inputs}}
     return schemas
 
 
@@ -122,23 +123,24 @@ def add_new_widgets(node, order, defaults):
     if list(ordered) != list(named):
         named.clear()
         named.update(ordered)
-    if aligned:
+    if isinstance(positional, list) and (aligned or all(name in named for name in order if name in defaults)):
         positional[:] = [named[name] for name in widgets]
 
 
-def _widget_entry(name, port_types):
-    """A widget's input the way ComfyUI saves it: typed, and marked as the widget's own socket."""
-    return {"localized_name": name, "name": name, "type": port_types.get(name) or _default_type(name),
+def _widget_entry(name, port_types, names):
+    """A widget's input the way ComfyUI saves it: typed, named as the node displays it, and marked as the
+    widget's own socket."""
+    return {"localized_name": names.get(name, name), "name": name, "type": port_types.get(name) or _default_type(name),
             "widget": {"name": name}, "link": None}
 
 
-def resync_node(node, order, defaults=None, types=None):
+def resync_node(node, order, defaults=None, types=None, names=None):
     """Bring one pack node in line with `order`.
 
     Returns (links carried, widgets dropped), or None when a link sits on a socket that no longer
     exists, in which case the node is left untouched.
     """
-    defaults, port_types = defaults or {}, types or {}
+    defaults, port_types, names = defaults or {}, types or {}, names or {}
     saved, links = {}, {}
     for entry in node.get("inputs", []):
         original = entry.get("name")
@@ -155,7 +157,7 @@ def resync_node(node, order, defaults=None, types=None):
     for name in order:
         item = saved.get(name)
         if item is None:
-            rebuilt.append(_widget_entry(name, port_types) if name in defaults
+            rebuilt.append(_widget_entry(name, port_types, names) if name in defaults
                            else {"name": name, "type": _default_type(name), "link": None})
             continue
         entry, renamed = item
@@ -168,7 +170,8 @@ def resync_node(node, order, defaults=None, types=None):
         entry["type"] = socket_type
         if name in defaults:
             # ComfyUI saves a widget's input typed and marked; an entry without the marker is a bare socket.
-            entry.setdefault("localized_name", name)
+            if entry.get("localized_name") in (None, name):  # missing, or the id an older resync wrote
+                entry["localized_name"] = names.get(name, name)
             entry.setdefault("widget", {"name": name})
         rebuilt.append(entry)
     node["inputs"] = rebuilt
@@ -229,7 +232,7 @@ def main():
             schema = schemas.get(node.get("type"))
             if schema is None:
                 continue
-            report = resync_node(node, schema["inputs"], schema["defaults"], schema["types"])
+            report = resync_node(node, schema["inputs"], schema["defaults"], schema["types"], schema["names"])
             if report is None:
                 print(f"  !! {os.path.basename(path)}: {node['type']} has links on sockets that no longer exist; "
                       "left untouched")

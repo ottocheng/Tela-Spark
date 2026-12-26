@@ -12,8 +12,9 @@ In every workflow that has the three motion-context nodes this:
     0 there is a cut: nothing carried, nothing trimmed.
   * feeds both `frames` from whatever feeds the empty latent's length, when there is such a node, so
     a changed duration cannot leave the canvas built for another clip.
-  * takes MC: Save clip latent out of a workflow saved with it, with the links that fed it: the
-    canvas is built from the previous clip's video (`video_path`) and nothing saves a latent.
+  * takes MC: Save clip latent out of a workflow saved with it, together with its links, on the
+    nodes that fed it and on those it fed: the canvas is built from the previous clip's video
+    (`video_path`) and nothing saves a latent.
 
 Wires are matched by input name; one of these inputs already wired from elsewhere is re-wired here.
 The editor's node counter (`last_node_id`) is kept above every node id. The nodes have to list the

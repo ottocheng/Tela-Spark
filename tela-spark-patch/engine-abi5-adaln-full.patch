@@ -1106,7 +1106,7 @@ index 1993f27..1e2b5b7 100644
    bool has_explicit_audio_mode = false;
    bool has_explicit_knots = false;
 diff --git a/native/src/models/h3/pack.cpp b/native/src/models/h3/pack.cpp
-index 175b883..2962dda 100644
+index 175b883..2379cc1 100644
 --- a/native/src/models/h3/pack.cpp
 +++ b/native/src/models/h3/pack.cpp
 @@ -6,6 +6,8 @@
@@ -1268,7 +1268,7 @@ index 175b883..2962dda 100644
 +    return std::format("has {} temporal rows but this clip has {}; it was built for another frame count",
 +                       shape[1], t);
 +  return std::format("is {}x{} but this render's first pass samples {}x{}; a latent cannot be resized. "
-+                     "Save the previous shot's first-pass latent and chain from that",
++                     "Build the canvas from a clip with this render's shape and frame count",
 +                     shape[3] * 16, shape[2] * 16, w * 16, h * 16);
 +}
 +

@@ -327,7 +327,7 @@ def _warn_environment(root):
     """Report what a fresh machine is missing, without ever failing the install.
 
     None of this is needed to build the runtime, so every line is informational: ffmpeg is needed
-    by the MC: Build mask node at render time, the two ComfyUI core modules by the bundled
+    by the MC: Build Canvas and MC: Build mask nodes at render time, the two ComfyUI core modules by the bundled
     examples, and the weights by any render at all.
     """
     comfyui = root.parent.parent

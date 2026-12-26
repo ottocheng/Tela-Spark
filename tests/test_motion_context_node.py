@@ -1,4 +1,5 @@
 """Tests for the motion-context chain nodes (canvas, mask, trim)."""
+import json
 import os
 import pathlib
 import subprocess
@@ -371,6 +372,36 @@ class CanvasFromDeliveredVideoTest(unittest.TestCase):
             self.assertEqual(tuple(frames.shape), (39, 96, 64, 3))
             for k in range(39):  # delivered frames 11..49, each uniformly (i * 5) / 255
                 self.assertAlmostEqual(frames[k].mean().item(), ((11 + k) * 5) / 255, delta=3 / 255)
+
+    def test_a_failing_seek_falls_through_to_reading_the_whole_file(self):
+        # A container that cannot be seeked is still readable from the start; only when every way of
+        # reading it fails does the node give up.
+        frames = bytes(64 * 96 * 3 * 39)
+        attempts = []
+
+        def fake_run(cmd, **_kwargs):
+            if cmd[0] == "ffmpeg":
+                attempts.append([a for a in cmd if a in ("-ss", "-sseof")])
+            if cmd[0] == "ffprobe":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(
+                    {"streams": [{"width": 64, "height": 96, "nb_frames": 50, "avg_frame_rate": "24/1"}]}), "")
+            if "-ss" not in cmd and "-sseof" not in cmd:
+                return subprocess.CompletedProcess(cmd, 0, frames, b"")   # the whole-file read
+            return subprocess.CompletedProcess(cmd, 1, b"", b"could not seek")
+
+        with patch.object(motion_context_node.subprocess, "run", side_effect=fake_run):
+            out = motion_context_node._read_tail_frames(pathlib.Path("/out/prev.mp4"), 39)
+        self.assertEqual(tuple(out.shape), (39, 96, 64, 3))
+        self.assertEqual(attempts, [["-ss"], ["-sseof"], []])
+
+        def always_failing(cmd, **_kwargs):
+            if cmd[0] == "ffprobe":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"streams": [{"width": 64, "height": 96}]}), "")
+            return subprocess.CompletedProcess(cmd, 1, b"", b"broken container")
+
+        with patch.object(motion_context_node.subprocess, "run", side_effect=always_failing), \
+                self.assertRaisesRegex(RuntimeError, "broken container"):
+            motion_context_node._read_tail_frames(pathlib.Path("/out/prev.mp4"), 39)
 
     def test_read_tail_frames_needs_a_video_long_enough(self):
         with tempfile.TemporaryDirectory() as folder:

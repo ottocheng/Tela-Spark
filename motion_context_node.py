@@ -109,17 +109,22 @@ def _read_tail_frames(path: Path, count: int) -> torch.Tensor:
     # ffmpeg seeks to the keyframe before a time itself, so only the tail reaches memory however long
     # the clip's group of pictures is. A few frames early on purpose; the tail is kept below.
     seeks += [["-sseof", f"-{(count + 3 * H3_FPS) / H3_FPS:.3f}"], []]
+    failure, raw = "", b""
     for seek in seeks:
         result = subprocess.run(
             ["ffmpeg", "-v", "error", *seek, "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
             capture_output=True)
         if result.returncode:
-            raise RuntimeError(f"motion context: ffmpeg failed: {result.stderr.decode()[:300]}")
-        frames = len(result.stdout) // frame_bytes
-        if frames >= count:
+            failure = f"motion context: ffmpeg failed: {result.stderr.decode()[:300]}"  # a later way in may still read it
+            continue
+        failure, raw = "", result.stdout
+        if len(raw) // frame_bytes >= count:
             break
+    frames = len(raw) // frame_bytes
     if frames < count:
-        raise ValueError(f"Motion context: {path.name} has only {frames} frames; carrying {count} needs that many.")
+        if failure:
+            raise RuntimeError(failure)
+        raise ValueError(f"Motion context: {path.name} has only {frames} frames; the carried window needs {count}.")
     tail = torch.frombuffer(bytearray(result.stdout[-count * frame_bytes:]), dtype=torch.uint8)
     return tail.reshape(count, height, width, 3).to(torch.float32).div_(255.0)
 

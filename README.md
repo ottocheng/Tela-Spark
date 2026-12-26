@@ -133,7 +133,7 @@ name exactly these files:
 
 | Slot | Folder | File | Size | Source |
 |---|---|---|---:|---|
-| Model (Ref2VA) | `diffusion_models` | `Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_bf16.safetensors` | 40.31 GB | [OliviaRossi/Minimax-H3-SingularityV3-x-10ErosMax-Ref2VA](https://huggingface.co/OliviaRossi/Minimax-H3-SingularityV3-x-10ErosMax-Ref2VA/resolve/main/Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_bf16.safetensors) |
+| Model (Ref2VA) | `diffusion_models` | `Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_int8_convrot.safetensors` | 21.05 GB | [OliviaRossi/Minimax-H3-SingularityV3-x-10ErosMax-Ref2VA](https://huggingface.co/OliviaRossi/Minimax-H3-SingularityV3-x-10ErosMax-Ref2VA/resolve/main/Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_int8_convrot.safetensors) |
 | Model (FL2VA) | `diffusion_models` | `minimax_h3_fl2va_pruned_int8_convrot.safetensors` | 20.97 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors) |
 | Text encoder (Ref2VA example) | `text_encoders` | `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` | 15.69 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors) |
 | Text encoder (FL2VA example) | `text_encoders` | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | 27.14 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) |
@@ -148,14 +148,16 @@ ComfyUI's default model folders. Input-latent refinement on the ComfyUI side and
 both encode with ComfyUI's copy of the VAE and need the FP16 video VAE: `sampler_node.load_vae`
 raises if ComfyUI cannot load the selected VAE directly, which is the case for the int8 video VAE.
 
-**Precision follows the file you pick.** Tela recognises only NVFP4 and INT4 checkpoints by content
-and otherwise runs its int8 default, and its reference encoder is int8 whatever the VAE file. The
-sampler therefore sends `quant=dit=bf16` for a bf16 checkpoint — the Ref2VA default above: about
-twice the resident weights and 1.5× the DiT time of an int8 build — and `quant=vae-video-enc=fp16`
-for a VAE that is not an int8 build. Decoding is int8 only, so a non-int8 VAE decodes with the int8
-build above, which is why both are listed. The int8 reference encoder is not reproducible run to
-run — every reference latent differs by about 2 %, which the sampler amplifies into a different
-clip — while fp16 encoding, the text encoder, the sampler and the int8 decoder are bit-for-bit
+**Precision follows the file you pick.** Tela recognises NVFP4 and INT4 checkpoints by content and runs
+any other unquantized checkpoint at its int8 default; its reference encoder is int8 whatever the VAE
+file. The pack reads each file's tensors and says what it is: a bf16 checkpoint gets `quant=dit=bf16`
+— true bf16, at about twice the resident weights and 1.5× the DiT time of its int8 build — and a VAE
+that is not an int8 build gets `quant=vae-video-enc=fp16`. The int8 ConvRot build is the one listed
+because the bf16 build of the same model needs 40.7 GB resident: on a 128 GB machine a full-length
+2K job on it was OOM-killed. Decoding is int8 only, so a non-int8 VAE decodes with the int8 build
+above, which is why both are listed. The int8 reference encoder is not reproducible run to run —
+every reference latent differs by about 2 %, which the sampler amplifies into a different clip —
+while fp16 encoding, the text encoder, the sampler and the int8 decoder are bit-for-bit
 reproducible.
 
 lightx2v publishes **no FL2VA fusion LoRA** — their Turbo-Fusion repository is Ref2V-only. For FL2V
@@ -290,8 +292,9 @@ render dense.
 
 `fp4` attention is the default on Blackwell (sm_120/121; pick `fp8` or `int8` on older GPUs). It
 was measured on a GB10 with the 4-step turbo fusion LoRA: 1.11× faster end to end than `fp8` and as sharp.
-The `minimax-h3-ref2va-nvfp4` DiT was faster too but softened edges, so a bf16 checkpoint stays
-the recommendation (it runs as true bf16 — see [Models](#models)). Workflows saved before this change carry an explicit `fp8`; set both widgets to
+The `minimax-h3-ref2va-nvfp4` DiT was faster too but softened edges, so an int8 ConvRot checkpoint
+stays the recommendation; a bf16 one runs as true bf16 at twice the memory (see [Models](#models)).
+Workflows saved before this change carry an explicit `fp8`; set both widgets to
 `fp4` to get it.
 
 **Spark can silently fall back to dense.** The banner prints the *configured* mode, so
@@ -357,7 +360,8 @@ Rules that matter:
   match the tail the canvas received.
 - **The canvas is the delivered video, on the pass-1 grid.** `video_path` on `MC Build Canvas`
   takes the previous clip's saved mp4 (the trimmed one is fine: its tail is the clip's real tail).
-  The node reads its last carried frames plus the 17 the Geiru drop removes, resizes them to the
+  The node reads its last carried frames plus the 17 the Geiru drop removes (rounded up to a whole
+  number of latent steps), resizes them to the
   pass-1 size for the clip's shape (`1344×768`, `768×1344` or `768×768`) and re-encodes them with
   ComfyUI's copy of the FP16 video VAE. The engine refuses a canvas on any other grid: a latent
   cannot be resized. A missing file carries nothing.
@@ -512,11 +516,11 @@ git -C tela diff | cmp -s - tela-spark-patch/engine-abi5-adaln-full.patch && ech
 | `text_evictions=1` in the log | Expected. The text encoder is released after encoding to save memory. |
 | Motion-context node fails with an ffmpeg message | `ffmpeg`/`ffprobe` are not on the ComfyUI process's `PATH`. |
 | `MC: Build Canvas` renders a plain clip | `video_path` is blank, or names a video that is not there yet. Paths resolve inside ComfyUI's `output/`, then `input/`, then `temp/`. |
-| `… has only N frames; carrying M needs that many` | The previous clip is shorter than the carried frames plus the 17 the Geiru drop removes. Carry fewer frames, or carry from a longer clip. |
-| Out of memory with a bf16 checkpoint | bf16 weights are about twice the int8 build's (40.7 GB resident against 21.5 for a pruned H3). Use an int8 or NVFP4 build, or lower `vram_budget`. |
+| `… has only N frames; the carried window needs M` | The previous clip is shorter than the window the node reads: the carried frames plus 17 with the Geiru drop, rounded up to a whole number of latent steps. Carry fewer frames, or carry from a longer clip. |
+| Out of memory with a bf16 checkpoint | bf16 weights are about twice the int8 build's (40.7 GB resident against 21.5 for a pruned H3). Use the int8 ConvRot build of the same model, or lower `vram_budget`. |
 | `The runtime was not built from the engine patch this pack ships now` in ComfyUI's log | A pull brought a new engine patch, or the runtime predates build stamps. Run `./install_tela_spark.sh`; it rebuilds the runtime. |
 | Render fails on `attn=fp4` or `mma_fp4` | fp4 attention needs Blackwell (sm_120/121). Set `attention` and `sparse_attention` to `fp8` or `int8`. |
-| Sampler widgets load with shifted values, or the queue rejects them | The workflow was saved before `spark_tau` was removed (25 Dec 2026). Run `python scripts/resync_workflows.py <workflow.json>` with ComfyUI's Python, then reload it. |
+| Sampler widgets load with shifted values, or the queue rejects them | The workflow was saved before `spark_tau` was removed (25 Dec 2026), or before the canvas node's `latent_path` became `video_path` (27 Dec 2026). Run `python scripts/resync_workflows.py <workflow.json>` with ComfyUI's Python, then reload it. |
 
 ---
 
