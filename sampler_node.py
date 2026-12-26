@@ -123,7 +123,7 @@ def passthrough_widgets():
         # Canvas, Canvas Latent and Mask must be real sockets: the motion-context nodes hand over
         # file paths, and a socketless widget silently drops the link — the workflow saves it, the
         # node never shows it, and the engine gets nothing. canvas_latent is here for the same
-        # reason: MC: Save clip latent hands over a path too.
+        # reason: MC: Build Canvas hands over a path too.
         connectable = socket in ("canvas", "canvas_latent", "mask")
         common = dict(optional=True, socketless=not connectable,
                       advanced=not connectable, tooltip=tip)

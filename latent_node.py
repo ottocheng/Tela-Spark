@@ -110,15 +110,18 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
         output_dir = Path(tempfile.mkdtemp(prefix="tela-spark-latent-", dir=temp_root))
         output = output_dir / "tela.npz"
         progress_file = output_dir / "progress.json"
-        # A two-pass render's first-pass latent: what the next clip in a chain pins.
-        pass1 = output_dir / "pass1.safetensors"
         config = work / "render.json"
+        # Tela decodes in int8 only; a VAE that is not an int8 build can still encode the references.
+        vae = str(resolve_weight("vae", video_vae, VIDEO_VAE))
+        decode_vae = {} if "int8" in Path(vae).name.lower() else {
+            "video_vae_decode": str(resolve_weight("vae", VIDEO_VAE, VIDEO_VAE)),
+        }
         config.write_text(json.dumps({
             "library": str(library),
             "tokenizer": str(tokenizer),
             "checkpoint": str(Path(folder_paths.get_full_path_or_raise("diffusion_models", checkpoint)).resolve()),
             "text_encoder": str(resolve_weight("text_encoders", text_encoder, ENCODER)),
-            "video_vae": str(resolve_weight("vae", video_vae, VIDEO_VAE)),
+            "video_vae": vae, **decode_vae,
             "audio_vae": str(resolve_weight("vae", audio_vae, AUDIO_VAE)),
             "sampler": sampler, "knots": knots, "loras": [lora.argument() for lora in loras],
             "shift": f"{video_shift:g}/3", "audio_mode": audio_mode,
@@ -138,7 +141,6 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
             "engine_options": engine_options or {},
             "refmod": refmod or "",
             "upscaling": upscaling,
-            "pass1_latent_out": str(pass1) if upscaling else None,
         }), encoding="utf-8")
         worker = Path(__file__).resolve().with_name("latent_worker.py")
         prepare_vram_for_subprocess(model_management)
@@ -156,8 +158,6 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
             )
             with np.load(output, allow_pickle=False) as data:
                 latent = {"samples": torch.from_numpy(data["latent"]).unsqueeze(0)}
-                if "latent_pass1" in data.files:
-                    latent["pass1_samples"] = torch.from_numpy(data["latent_pass1"]).unsqueeze(0)
                 audio = {
                     "waveform": torch.from_numpy(data["audio"]).transpose(0, 1).unsqueeze(0).contiguous(),
                     "sample_rate": int(data["audio_rate"]),
@@ -167,4 +167,3 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
         finally:
             output.unlink(missing_ok=True)
             progress_file.unlink(missing_ok=True)
-            pass1.unlink(missing_ok=True)

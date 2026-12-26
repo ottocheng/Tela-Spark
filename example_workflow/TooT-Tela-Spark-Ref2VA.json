@@ -910,9 +910,7 @@
      "localized_name": "video_latent",
      "name": "video_latent",
      "type": "LATENT",
-     "links": [
-      23
-     ]
+     "links": []
     },
     {
      "localized_name": "audio",
@@ -1239,15 +1237,6 @@
    "mode": 0,
    "inputs": [
     {
-     "localized_name": "latent_path",
-     "name": "latent_path",
-     "type": "STRING",
-     "widget": {
-      "name": "latent_path"
-     },
-     "link": null
-    },
-    {
      "localized_name": "frames",
      "name": "frames",
      "type": "INT",
@@ -1282,6 +1271,11 @@
       "name": "geiru_drop"
      },
      "link": null
+    },
+    {
+     "name": "video_path",
+     "type": "",
+     "link": null
     }
    ],
    "outputs": [
@@ -1301,18 +1295,18 @@
     "Node name for S&R": "TelaSparkMotionContextCanvasLatent"
    },
    "widgets_values": [
-    "",
     90,
     22,
     true,
-    true
+    true,
+    ""
    ],
    "widgets_values_named": {
-    "latent_path": "",
     "frames": 90,
     "tail_frames": 22,
     "enabled": true,
-    "geiru_drop": true
+    "geiru_drop": true,
+    "video_path": ""
    }
   },
   {
@@ -1469,56 +1463,6 @@
    "widgets_values_named": {
     "trim_frames": 22,
     "enabled": true
-   }
-  },
-  {
-   "id": 17,
-   "type": "TelaSparkMotionContextSaveLatent",
-   "pos": [
-    1788.1537443215764,
-    609.2954355334529
-   ],
-   "size": [
-    380,
-    150
-   ],
-   "flags": {},
-   "order": 12,
-   "mode": 0,
-   "inputs": [
-    {
-     "localized_name": "latent",
-     "name": "latent",
-     "type": "LATENT",
-     "link": 23
-    },
-    {
-     "localized_name": "filename_prefix",
-     "name": "filename_prefix",
-     "type": "STRING",
-     "widget": {
-      "name": "filename_prefix"
-     },
-     "link": null
-    }
-   ],
-   "outputs": [
-    {
-     "localized_name": "latent_path",
-     "name": "latent_path",
-     "type": "STRING",
-     "links": []
-    }
-   ],
-   "title": "MC Save",
-   "properties": {
-    "Node name for S&R": "TelaSparkMotionContextSaveLatent"
-   },
-   "widgets_values": [
-    "tela_mc/latent"
-   ],
-   "widgets_values_named": {
-    "filename_prefix": "tela_mc/latent"
    }
   },
   {
@@ -1737,7 +1681,7 @@
    19,
    0,
    14,
-   3,
+   2,
    "BOOLEAN"
   ],
   [
@@ -1755,14 +1699,6 @@
    16,
    3,
    "BOOLEAN"
-  ],
-  [
-   23,
-   10,
-   0,
-   17,
-   0,
-   "LATENT"
   ],
   [
    3,
@@ -1825,7 +1761,7 @@
    20,
    0,
    14,
-   2,
+   1,
    "INT"
   ],
   [
@@ -1849,7 +1785,7 @@
    7,
    1,
    14,
-   1,
+   0,
    "INT"
   ],
   [

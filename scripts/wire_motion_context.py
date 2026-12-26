@@ -4,7 +4,7 @@
     python3 scripts/wire_motion_context.py [--dry-run] [workflow.json ...]
 
 In every workflow that has the three motion-context nodes this:
-  * links MC: Build canvas latent . canvas_latent_path into MC: Build mask and MC: Trim pinned head, so
+  * links MC: Build Canvas . canvas_latent_path into MC: Build mask and MC: Trim pinned head, so
     they do nothing when it found no canvas. The first clip of a chain, a path whose run has not
     happened yet and the switched-off node then all render plain, from the empty latent.
   * feeds tail_frames, pin_frames and trim_frames from one Int node — the node already feeding
@@ -12,6 +12,8 @@ In every workflow that has the three motion-context nodes this:
     0 there is a cut: nothing carried, nothing trimmed.
   * feeds both `frames` from whatever feeds the empty latent's length, when there is such a node, so
     a changed duration cannot leave the canvas built for another clip.
+  * takes MC: Save clip latent out of a workflow saved with it, with the links that fed it: the
+    canvas is built from the previous clip's video (`video_path`) and nothing saves a latent.
 
 Wires are matched by input name; one of these inputs already wired from elsewhere is re-wired here.
 The editor's node counter (`last_node_id`) is kept above every node id. The nodes have to list the
@@ -27,9 +29,10 @@ DEFAULT_TARGETS = [os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-Ref2V
                    os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-FL2VA.json")]
 
 CANVAS, MASK, TRIM = "TelaSparkMotionContextCanvasLatent", "TelaSparkMotionContextMask", "TelaSparkMotionContextTrim"
+SAVE_LATENT = "TelaSparkMotionContextSaveLatent"
 NUMBER, LENGTH_OWNER = "PrimitiveInt", "EmptyMiniMaxH3LatentAV"
 # The Canvas node's widget order, to read a saved value from a workflow that has no named ones.
-CANVAS_WIDGETS = ("latent_path", "frames", "tail_frames", "enabled", "geiru_drop")
+CANVAS_WIDGETS = ("frames", "tail_frames", "enabled", "geiru_drop", "video_path")
 
 
 def fed(workflow, node, name):
@@ -68,18 +71,35 @@ def _link(workflow, source, slot, target, name, kind, widget=False):
     return True
 
 
+def _drop_save_latent(workflow):
+    """MC: Save clip latent is gone — the canvas comes from the previous clip's video — so take the
+    node out of a workflow saved with it, with the links that fed it."""
+    gone = {node["id"] for node in workflow["nodes"] if node["type"] == SAVE_LATENT}
+    if not gone:
+        return []
+    cut = {link[0] for link in workflow["links"] if link[1] in gone or link[3] in gone}
+    workflow["nodes"] = [node for node in workflow["nodes"] if node["id"] not in gone]
+    workflow["links"] = [link for link in workflow["links"] if link[0] not in cut]
+    for node in workflow["nodes"]:
+        for output in node.get("outputs", []):
+            if output.get("links"):
+                output["links"] = [i for i in output["links"] if i not in cut]
+    return ["MC: Save clip latent removed: the canvas comes from the previous clip's video"]
+
+
 def wire(workflow):
     """Rewire one workflow's motion-context column in place.
 
     Returns what it wired, [] when everything was already wired, or None when the workflow has no
-    MC: Build canvas latent.
+    MC: Build Canvas.
     """
     column = {node["type"]: node for node in workflow["nodes"] if node["type"] in (CANVAS, MASK, TRIM)}
     if CANVAS not in column:
-        return None
+        return _drop_save_latent(workflow) or None
+    wired = _drop_save_latent(workflow)
     canvas = column[CANVAS]
     if MASK not in column or TRIM not in column:
-        raise ValueError("the workflow has MC: Build canvas latent but not the mask and trim nodes")
+        raise ValueError("the workflow has MC: Build Canvas but not the mask and trim nodes")
     mask, trim = column[MASK], column[TRIM]
     if not all(any(e.get("name") == "canvas_latent_path" for e in n["inputs"]) for n in (mask, trim)):
         raise ValueError("run scripts/resync_workflows.py on this workflow first: the mask and trim nodes "
@@ -102,7 +122,6 @@ def wire(workflow):
         workflow["nodes"].append(number)
         carried = (number, 0)
 
-    wired = []
     for target in (mask, trim):
         if _link(workflow, canvas, 0, target, "canvas_latent_path", "STRING"):
             wired.append(f"{target['type'].removeprefix('TelaSparkMotionContext')}.canvas_latent_path <- Canvas")

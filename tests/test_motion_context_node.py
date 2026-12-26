@@ -1,6 +1,7 @@
-"""Tests for the motion-context chain nodes (canvas latent, mask, trim, save latent)."""
+"""Tests for the motion-context chain nodes (canvas, mask, trim)."""
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -63,16 +64,31 @@ def _safetensors_store(store):
         yield store
 
 
-def _run_canvas(root, prev, frames, tail_frames, geiru_drop=False):
-    output, input_dir, _temp = root
-    prev_path = (input_dir / "prev.safetensors").resolve()
-    prev_path.write_bytes(b"safetensors")
-    store = {str(prev_path): {"latent": prev}}
-    with _safetensors_store(store):
-        out = motion_context_node.TelaMotionContextCanvasLatent.execute(
-            str(prev_path), frames, tail_frames, True, geiru_drop)
-    saved_path = pathlib.Path(out.args[0]).resolve()
-    return str(saved_path), store[str(saved_path)]["latent"]
+def _rows(rows, height=2, width=2):
+    """A re-encoded tail whose row r is uniformly r + 1."""
+    tail = torch.zeros((24, rows, height, width), dtype=torch.float32)
+    for row in range(rows):
+        tail[:, row] = row + 1
+    return tail
+
+
+def _canvas_of(tail, frames, tail_frames, geiru_drop=False):
+    """The canvas the builder writes for a re-encoded tail."""
+    store = {}
+    with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)), _safetensors_store(store):
+        path = motion_context_node._write_canvas(tail, frames, tail_frames, geiru_drop)
+    return store[str(pathlib.Path(path).resolve())]["latent"]
+
+
+def _write_gray_video(path, frames, size=(64, 96)):
+    """A test clip whose frame i is uniformly i * 5 in every channel, written losslessly."""
+    raw = b"".join(bytes([i * 5]) * (size[0] * size[1] * 3) for i in range(frames))
+    result = subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-s", f"{size[0]}x{size[1]}", "-r", "24", "-i", "-", "-c:v", "libx264", "-crf", "0",
+         "-pix_fmt", "yuv444p", str(path)], input=raw, capture_output=True)
+    if result.returncode:
+        raise unittest.SkipTest(f"ffmpeg cannot write a lossless test clip: {result.stderr.decode()[:200]}")
 
 
 class MotionContextArithmeticTest(unittest.TestCase):
@@ -98,138 +114,95 @@ class MotionContextArithmeticTest(unittest.TestCase):
         self.assertEqual(trimmed["sample_rate"], 32000)
 
     def test_pinned_rows_are_starts_below_tail_frames(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            with _comfy_dirs(root) as dirs:
-                prev = torch.zeros((24, 12, 2, 2), dtype=torch.float32)
-                for row in range(12):
-                    prev[:, row] = row + 1
-                # 39-frame starts: 0,1,5,9,13,17,18,22,26,30,34,35; below 22 -> rows 0..6.
-                _path, canvas = _run_canvas(dirs, prev, 39, 22)
-                self.assertEqual(tuple(canvas.shape), (24, 12, 2, 2))
-                for slot in range(12):
-                    if slot < 7:
-                        torch.testing.assert_close(canvas[:, slot], prev[:, 5 + slot])
-                    else:
-                        self.assertEqual(torch.count_nonzero(canvas[:, slot]).item(), 0)
+        # 39-frame starts: 0,1,5,9,13,17,18,22,26,30,34,35; below 22 -> rows 0..6.
+        canvas = _canvas_of(_rows(12), 39, 22)
+        self.assertEqual(tuple(canvas.shape), (24, 12, 2, 2))
+        for slot in range(12):
+            if slot < 7:
+                torch.testing.assert_close(canvas[:, slot], torch.full((24, 2, 2), float(5 + slot + 1)))
+            else:
+                self.assertEqual(torch.count_nonzero(canvas[:, slot]).item(), 0)
 
     def test_geiru_drop_carries_rows_before_the_previous_clips_last_cycle(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            with _comfy_dirs(root) as dirs:
-                prev = torch.zeros((24, 12, 2, 2), dtype=torch.float32)
-                for row in range(12):
-                    prev[:, row] = row + 1
-                # 39-frame previous clip: last 17 frames start at 22 -> drop rows 7..11 (5 rows),
-                # leaving rows 0..6; the 7 pinned slots take them in order.
-                _path, canvas = _run_canvas(dirs, prev, 39, 22, geiru_drop=True)
-                for slot in range(7):
-                    torch.testing.assert_close(canvas[:, slot], prev[:, slot])
+        # 39-frame previous clip: last 17 frames start at 22 -> drop rows 7..11 (5 rows),
+        # leaving rows 0..6; the 7 pinned slots take them in order.
+        canvas = _canvas_of(_rows(12), 39, 22, geiru_drop=True)
+        for slot in range(7):
+            torch.testing.assert_close(canvas[:, slot], torch.full((24, 2, 2), float(slot + 1)))
 
-    def test_canvas_latent_matches_the_current_clips_h3_length(self):
+    def test_canvas_matches_the_current_clips_h3_length(self):
         # H3 latent rows: T = (frames - 5) // 17 * 5 + 2, so 73 frames -> 22 rows, 124 -> 37.
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            with _comfy_dirs(root) as dirs:
-                for prev_frames, new_frames in ((124, 73), (73, 124)):
-                    with self.subTest(prev=prev_frames, new=new_frames):
-                        prev_rows = (prev_frames - 5) // 17 * 5 + 2
-                        new_rows = (new_frames - 5) // 17 * 5 + 2
-                        prev = torch.zeros((24, prev_rows, 2, 2), dtype=torch.float32)
-                        for row in range(prev_rows):
-                            prev[:, row] = row + 1
-                        _path, canvas = _run_canvas(dirs, prev, new_frames, 22)
-                        self.assertEqual(tuple(canvas.shape), (24, new_rows, 2, 2))
-                        for slot in range(7):
-                            torch.testing.assert_close(canvas[:, slot], prev[:, prev_rows - 7 + slot])
-                        for row in range(7, new_rows):
-                            self.assertEqual(torch.count_nonzero(canvas[:, row]).item(), 0)
-
-    def test_canvas_keeps_a_saved_latent_on_its_own_grid(self):
-        # A latent cannot be resized, so the canvas is written on the grid of the latent it was cut from and
-        # the engine refuses it if that is not the grid pass 1 samples. It is never fitted.
-        # H3 rows: T = (frames - 5) // 17 * 5 + 2, so 73 frames -> 22 rows and 39 frames -> 12 rows.
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            with _comfy_dirs(root) as dirs:
-                prev = torch.zeros((24, 22, 68, 120), dtype=torch.float32)
-                for row in range(22):
-                    prev[:, row] = row + 1
-                with patch("comfy.utils.bislerp", create=True) as bislerp:
-                    _path, canvas = _run_canvas(dirs, prev, 39, 22)
-                self.assertEqual(tuple(canvas.shape), (24, 12, 68, 120))
-                bislerp.assert_not_called()
+        for tail_frames, new_frames in ((124, 73), (73, 124)):
+            with self.subTest(tail=tail_frames, new=new_frames):
+                tail_rows = (tail_frames - 5) // 17 * 5 + 2
+                new_rows = (new_frames - 5) // 17 * 5 + 2
+                canvas = _canvas_of(_rows(tail_rows), new_frames, 22)
+                self.assertEqual(tuple(canvas.shape), (24, new_rows, 2, 2))
                 for slot in range(7):
-                    torch.testing.assert_close(canvas[:, slot], prev[:, 15 + slot])
-                for row in range(7, 12):
+                    torch.testing.assert_close(canvas[:, slot], torch.full((24, 2, 2), float(tail_rows - 7 + slot + 1)))
+                for row in range(7, new_rows):
                     self.assertEqual(torch.count_nonzero(canvas[:, row]).item(), 0)
 
-    def test_canvas_latent_uses_a_matching_saved_latent_without_resampling(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            with _comfy_dirs(root) as dirs:
-                prev = torch.zeros((24, 12, 48, 84), dtype=torch.float32)
-                for row in range(12):
-                    prev[:, row] = row + 1
-                with patch("comfy.utils.bislerp", create=True) as bislerp:
-                    _path, canvas = _run_canvas(dirs, prev, 39, 22)
-                self.assertEqual(tuple(canvas.shape), (24, 12, 48, 84))
-                bislerp.assert_not_called()
-                for slot in range(7):
-                    torch.testing.assert_close(canvas[:, slot], prev[:, 5 + slot])
+    def test_canvas_is_written_on_the_grid_the_tail_was_encoded_at(self):
+        # The node has already brought the frames to the pass-1 size; the canvas takes that grid as is.
+        with patch("comfy.utils.bislerp", create=True) as bislerp:
+            canvas = _canvas_of(_rows(12, 68, 120), 39, 22)
+        self.assertEqual(tuple(canvas.shape), (24, 12, 68, 120))
+        bislerp.assert_not_called()
 
-    def test_canvas_node_takes_no_target_and_lets_the_tail_be_zero(self):
+    def test_canvas_refuses_a_tail_that_is_not_24_channels(self):
+        with self.assertRaisesRegex(ValueError, "24"):
+            _canvas_of(torch.zeros((16, 12, 2, 2)), 39, 22)
+
+    def test_canvas_node_lets_the_tail_be_zero(self):
         canvas = motion_context_node.TelaMotionContextCanvasLatent.define_schema()
+        self.assertEqual(canvas.display_name, "Tela-Spark MC: Build Canvas")
         self.assertEqual([port["id"] for port in canvas.inputs],
-                         ["latent_path", "frames", "tail_frames", "enabled", "geiru_drop"])
+                         ["frames", "tail_frames", "enabled", "geiru_drop", "video_path"])
         self.assertEqual(next(port for port in canvas.inputs if port["id"] == "tail_frames")["min"], 0)
         mask = motion_context_node.TelaMotionContextMask.define_schema()
         self.assertEqual(next(port for port in mask.inputs if port["id"] == "pin_frames")["min"], 0)
 
-    def test_zero_carried_frames_is_a_cut_and_writes_nothing(self):
+    def test_the_save_latent_node_is_gone(self):
+        # The canvas comes from the previous clip's video; nothing saves or loads a latent any more.
+        self.assertFalse(hasattr(motion_context_node, "TelaMotionContextSaveLatent"))
+
+    def test_zero_carried_frames_is_a_cut_and_reads_nothing(self):
         # Carried frames are not a suggestion: pinned in front of a prompt that opens on a new shot, the
         # model merges the two and the shot plays almost a second late. Zero carries nothing, so the shot
         # renders on its own timeline exactly as it does with the node switched off.
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            with _comfy_dirs(root) as dirs:
-                _output, input_dir, _temp = dirs
-                prev_path = (input_dir / "prev.safetensors").resolve()
-                prev_path.write_bytes(b"safetensors")
-                store = {str(prev_path): {"latent": torch.zeros((24, 12, 2, 2), dtype=torch.float32)}}
-                with _safetensors_store(store), patch.object(motion_context_node, "_write_mp4") as mp4:
-                    canvas = motion_context_node.TelaMotionContextCanvasLatent.execute(str(prev_path), 39, 0, True, False)
-                    mask = motion_context_node.TelaMotionContextMask.execute(39, 0, True)
-                self.assertEqual(canvas.args[0], "")
-                self.assertEqual(mask.args[0], "")
-                self.assertEqual(len(store), 1, "no canvas file was written")
-                mp4.assert_not_called()
+        with patch.object(motion_context_node, "_reencoded_tail") as reencode, \
+                patch.object(motion_context_node, "_write_mp4") as mp4:
+            canvas = motion_context_node.TelaMotionContextCanvasLatent.execute(39, 0, True, False, "/output/prev.mp4")
+            mask = motion_context_node.TelaMotionContextMask.execute(39, 0, True)
+        self.assertEqual((canvas.args[0], mask.args[0]), ("", ""))
+        reencode.assert_not_called()
+        mp4.assert_not_called()
 
     def test_canvas_without_a_previous_clip_hands_back_no_canvas(self):
-        # The first clip of a chain, or a path whose run has not happened yet: there is nothing to carry. The
-        # node says so with an empty path, and the sampler starts from the empty latent as in the plain
-        # workflow. A path outside ComfyUI's folders is still refused.
+        # The first clip of a chain, or a video whose run has not happened yet: there is nothing to carry.
+        # The node says so with an empty path, and the sampler starts from the empty latent as in the
+        # plain workflow.
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
             with _comfy_dirs(root) as dirs:
                 _output, input_dir, temp = dirs
-                for raw in ("", "   ", str(input_dir / "not-rendered-yet.safetensors")):
-                    with self.subTest(latent_path=raw):
-                        out = motion_context_node.TelaMotionContextCanvasLatent.execute(raw, 39, 22, True, False)
+                for raw in ("", "   ", str(input_dir / "not-rendered-yet.mp4")):
+                    with self.subTest(video_path=raw):
+                        out = motion_context_node.TelaMotionContextCanvasLatent.execute(39, 22, True, False, raw)
                         self.assertEqual(out.args[0], "")
                 self.assertEqual(list(pathlib.Path(temp).rglob("*.safetensors")), [], "no canvas was written")
-                with self.assertRaises(ValueError):
-                    motion_context_node.TelaMotionContextCanvasLatent.execute("/etc/passwd", 39, 22, True, False)
 
     def test_mask_and_trim_follow_the_canvas_node(self):
         # Wired from the Canvas node's output, they do nothing when it found no canvas, so the first clip of
-        # a chain, a missing latent and a switched-off node all fall back to a plain render: nothing pinned,
+        # a chain, a missing video and a switched-off node all fall back to a plain render: nothing pinned,
         # nothing trimmed.
         for node in (motion_context_node.TelaMotionContextMask, motion_context_node.TelaMotionContextTrim):
             follow = next(port for port in node.define_schema().inputs if port["id"] == "canvas_latent_path")
             self.assertTrue(follow["optional"], node.__name__)
             self.assertEqual(follow["type"], "String", node.__name__)
-        with patch.object(motion_context_node, "_write_mp4") as mp4:
+        with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)), \
+                patch.object(motion_context_node, "_write_mp4") as mp4:
             self.assertEqual(motion_context_node.TelaMotionContextMask.execute(39, 22, True, "").args[0], "")
             mp4.assert_not_called()
             for wired in ("/temp/canvas.safetensors", None):
@@ -244,51 +217,32 @@ class MotionContextArithmeticTest(unittest.TestCase):
         torch.testing.assert_close(kept, images)
         self.assertIs(trimmed, audio)
 
-    def test_canvas_latent_rejects_a_latent_that_is_not_24_channels(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            with _comfy_dirs(root) as dirs:
-                prev = torch.zeros((16, 12, 2, 2), dtype=torch.float32)
-                with self.assertRaisesRegex(ValueError, "24"):
-                    _run_canvas(dirs, prev, 39, 22)
-
-    def test_canvas_latent_rejects_paths_outside_comfy_directories(self):
+    def test_canvas_refuses_videos_outside_comfy_directories(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
             with _comfy_dirs(root) as dirs:
                 output, input_dir, _temp = dirs
-                outside = (root / "outside" / "secret.safetensors").resolve()
+                outside = (root / "outside" / "secret.mp4").resolve()
                 outside.parent.mkdir(parents=True, exist_ok=True)
-                outside.write_bytes(b"safetensors")
-                link = input_dir / "linked.safetensors"
+                outside.write_bytes(b"mp4")
+                link = input_dir / "linked.mp4"
                 link.symlink_to(outside)
-                prev = torch.zeros((24, 12, 2, 2), dtype=torch.float32)
-                store = {str(outside): {"latent": prev}}
-                with _safetensors_store(store):
-                    for raw in (
-                        str(outside),
-                        "../outside/secret.safetensors",
-                        str(link),
-                    ):
-                        with self.subTest(raw=raw):
-                            with self.assertRaisesRegex(ValueError, "must be inside ComfyUI"):
-                                motion_context_node.TelaMotionContextCanvasLatent.execute(
-                                    raw, 39, 22, True, False)
+                for raw in (str(outside), "../outside/secret.mp4", str(link)):
+                    with self.subTest(raw=raw), patch.object(motion_context_node, "_reencoded_tail") as reencode:
+                        with self.assertRaisesRegex(ValueError, "must be inside ComfyUI"):
+                            motion_context_node.TelaMotionContextCanvasLatent.execute(39, 22, True, False, raw)
+                        reencode.assert_not_called()
 
-    def test_two_nodes_get_distinct_temp_paths(self):
+    def test_two_runs_get_distinct_temp_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
-            with _comfy_dirs(root) as dirs:
-                _output, input_dir, _temp = dirs
-                prev_path = (input_dir / "prev.safetensors").resolve()
-                prev_path.write_bytes(b"safetensors")
-                prev = torch.zeros((24, 12, 2, 2), dtype=torch.float32)
-                store = {str(prev_path): {"latent": prev}}
-                with _safetensors_store(store):
-                    first_canvas = motion_context_node.TelaMotionContextCanvasLatent.execute(
-                        str(prev_path), 39, 22, True, False).args[0]
-                    second_canvas = motion_context_node.TelaMotionContextCanvasLatent.execute(
-                        str(prev_path), 39, 22, True, False).args[0]
+            with _comfy_dirs(root):
+                video = root / "output" / "prev.mp4"
+                video.write_bytes(b"mp4")
+                with _safetensors_store({}), patch.object(motion_context_node, "_reencoded_tail", return_value=_rows(12)) as reencode:
+                    first_canvas = motion_context_node.TelaMotionContextCanvasLatent.execute(39, 22, True, False, str(video)).args[0]
+                    second_canvas = motion_context_node.TelaMotionContextCanvasLatent.execute(39, 22, True, False, str(video)).args[0]
+                self.assertEqual(reencode.call_count, 2)
                 self.assertNotEqual(first_canvas, second_canvas)
                 self.assertTrue(pathlib.Path(first_canvas).is_file())
                 self.assertTrue(pathlib.Path(second_canvas).is_file())
@@ -309,32 +263,105 @@ class MotionContextArithmeticTest(unittest.TestCase):
                 self.assertEqual([len(frames) for _p, frames in written], [39, 39])
 
 
-class SaveClipLatentTest(unittest.TestCase):
-    """The next clip pins what this node writes, so it has to be the latent the FIRST pass sampled: that
-    one sits on the grid pass 1 samples again, and a latent cannot be resized."""
+class CanvasFromDeliveredVideoTest(unittest.TestCase):
+    """The canvas is the previous clip's delivered video: its carried window, resized and re-encoded."""
 
-    def _save(self, latent):
+    def _canvas_from_video(self, dirs, reencoded, tail_frames=22, geiru_drop=True, video="video/prev.mp4", exists=True):
+        output, _input_dir, _temp = dirs
+        path = (output / video).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if exists:
+            path.write_bytes(b"mp4")
+        calls = []
+
+        def reencoded_tail(path, count):
+            calls.append((pathlib.Path(path).resolve(), count))
+            return reencoded
+
+        store = {}
+        with _safetensors_store(store), patch.object(motion_context_node, "_reencoded_tail", side_effect=reencoded_tail):
+            out = motion_context_node.TelaMotionContextCanvasLatent.execute(243, tail_frames, True, geiru_drop, str(path))
+        return calls, out, store
+
+    def test_carries_the_window_before_the_last_cycle(self):
+        with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)) as dirs:
+            calls, out, store = self._canvas_from_video(dirs, _rows(12))
+            # 39 delivered frames are re-encoded: the 22 carried plus the 17 the Geiru drop removes.
+            output, _input_dir, _temp = dirs
+            self.assertEqual(calls, [((output / "video" / "prev.mp4").resolve(), 39)])
+            canvas = store[str(pathlib.Path(out.args[0]).resolve())]["latent"]
+            for slot in range(7):
+                torch.testing.assert_close(canvas[:, slot], torch.full((24, 2, 2), float(slot + 1)))
+            self.assertEqual(torch.count_nonzero(canvas[:, 7:]).item(), 0)
+
+    def test_without_geiru_drop_reencodes_exactly_the_carried_frames(self):
+        with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)) as dirs:
+            output, _input_dir, _temp = dirs
+            calls, out, store = self._canvas_from_video(dirs, torch.ones((24, 7, 2, 2)), geiru_drop=False)
+            self.assertEqual(calls, [((output / "video" / "prev.mp4").resolve(), 22)])
+            canvas = store[str(pathlib.Path(out.args[0]).resolve())]["latent"]
+            for slot in range(7):
+                torch.testing.assert_close(canvas[:, slot], torch.ones(24, 2, 2))
+
+    def test_pass_1_size_follows_the_previous_clips_shape(self):
+        for height, width, expected in ((1088, 1920, (1344, 768)), (1080, 1440, (1344, 768)),
+                                        (1920, 1088, (768, 1344)), (1440, 1080, (768, 1344)),
+                                        (1088, 1088, (768, 768))):
+            with self.subTest(height=height, width=width):
+                self.assertEqual(motion_context_node._pass_1_size(height, width), expected)
+
+    def test_reencoded_tail_resizes_to_the_pass_1_size_and_encodes_the_window(self):
+        upscaled = []
+
+        def common_upscale(images, width, height, method, crop):
+            # ComfyUI's contract: an NCHW batch in, an NCHW batch out.
+            upscaled.append((tuple(images.shape), width, height, method, crop))
+            return torch.zeros((images.shape[0], 3, height, width))
+
+        class FakeVae:
+            seen = None
+
+            def encode(self, images):
+                self.seen = images
+                return torch.full((1, 24, 12, images.shape[1] // 16, images.shape[2] // 16), 0.25)
+
+        vae = FakeVae()
+        video = pathlib.Path("/out/prev.mp4")
+        for height, width, size in ((1088, 1920, (1344, 768)), (1920, 1088, (768, 1344)), (1088, 1088, (768, 768))):
+            with self.subTest(width=width, height=height), \
+                    patch.object(motion_context_node, "_read_tail_frames",
+                                 return_value=torch.zeros((39, height, width, 3))) as read, \
+                    patch.object(motion_context_node.comfy.utils, "common_upscale", common_upscale, create=True), \
+                    patch.object(motion_context_node, "_load_vae", return_value=vae):
+                latent = motion_context_node._reencoded_tail(video, 39)
+            read.assert_called_once_with(video, 39)
+            self.assertEqual(upscaled[-1], ((39, 3, height, width), size[0], size[1], "lanczos", "disabled"))
+            self.assertEqual(tuple(vae.seen.shape), (39, size[1], size[0], 3))
+            self.assertEqual((tuple(latent.shape), latent.dtype), ((24, 12, size[1] // 16, size[0] // 16), torch.float32))
+
+    def test_a_video_already_at_the_pass_1_size_is_not_resampled(self):
+        with patch.object(motion_context_node, "_read_tail_frames", return_value=torch.zeros((39, 768, 1344, 3))), \
+                patch.object(motion_context_node.comfy.utils, "common_upscale", create=True) as upscale, \
+                patch.object(motion_context_node, "_load_vae") as load:
+            load.return_value.encode.return_value = torch.zeros((1, 24, 12, 48, 84))
+            motion_context_node._reencoded_tail(pathlib.Path("/out/prev.mp4"), 39)
+        upscale.assert_not_called()
+
+    def test_read_tail_frames_returns_the_last_frames(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = pathlib.Path(folder)
-            store = {}
-            with _comfy_dirs(root) as (output, _input, _temp), _safetensors_store(store), \
-                 patch.object(folder_paths, "get_save_image_path", create=True,
-                              return_value=(str(output), "latent", 1, "", "latent")):
-                path = motion_context_node.TelaMotionContextSaveLatent.execute(latent, "mc/latent").args[0]
-            return store[str(pathlib.Path(path).resolve())]["latent"]
+            video = pathlib.Path(folder) / "prev.mp4"
+            _write_gray_video(video, 50)
+            frames = motion_context_node._read_tail_frames(video, 39)
+            self.assertEqual(tuple(frames.shape), (39, 96, 64, 3))
+            for k in range(39):  # delivered frames 11..49, each uniformly (i * 5) / 255
+                self.assertAlmostEqual(frames[k].mean().item(), ((11 + k) * 5) / 255, delta=3 / 255)
 
-    def test_writes_the_first_pass_latent_when_the_sampler_produced_one(self):
-        first = torch.zeros((1, 24, 12, 48, 84))
-        final = torch.ones((1, 24, 12, 68, 120))
-        saved = self._save({"samples": final, "pass1_samples": first})
-        self.assertEqual(tuple(saved.shape), (24, 12, 48, 84))
-        self.assertEqual(torch.count_nonzero(saved).item(), 0)
-
-    def test_writes_the_samples_of_a_single_pass_render(self):
-        samples = torch.ones((1, 24, 12, 48, 84))
-        saved = self._save({"samples": samples})
-        torch.testing.assert_close(saved, samples[0])
-        self.assertEqual(saved.dtype, torch.float32)
+    def test_read_tail_frames_needs_a_video_long_enough(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = pathlib.Path(folder) / "short.mp4"
+            _write_gray_video(video, 20)
+            with self.assertRaisesRegex(ValueError, "20 frames"):
+                motion_context_node._read_tail_frames(video, 39)
 
 
 if __name__ == "__main__":

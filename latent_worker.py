@@ -4,7 +4,6 @@ import ctypes as c
 import json
 from pathlib import Path
 import re
-import struct
 import sys
 
 
@@ -169,33 +168,28 @@ def video_shape(width, height, frames, latent_floats):
     return shape
 
 
-def read_latent(path, shape):
-    """The "latent" tensor of the float32 safetensors file the engine wrote: pass 1's latent, for a chain.
-
-    Read by hand, without safetensors: this process loads the engine and nothing of ComfyUI."""
-    import numpy as np
-
-    with open(path, "rb") as handle:
-        (header_bytes,) = struct.unpack("<Q", handle.read(8))
-        tensor = json.loads(handle.read(header_bytes))["latent"]
-        if tensor["dtype"] != "F32" or tensor["shape"] != list(shape):
-            raise RuntimeError(f"Tela's first-pass latent is {tensor['dtype']} {tensor['shape']}, "
-                               f"expected F32 {list(shape)}")
-        return np.frombuffer(handle.read(4 * int(np.prod(shape))), dtype=np.float32).reshape(shape)
-
-
-def model_quant_options(checkpoint, text_encoder):
+def model_quant_options(checkpoint, text_encoder, video_vae):
     """Explicit `quant=` options matching what each file actually is.
 
     Tela can infer these from filenames, but relying on inference is risky: the default text path
     stages a large encoder through "pinned bounce staging", which is killed during load on a
     machine with less free memory than the encoder needs. Forcing `text=w4a8` takes the host=mmap
-    path instead, which completes. See the pack README's memory note."""
+    path instead, which completes. See the pack README's memory note.
+
+    Tela recognises NVFP4 and INT4 checkpoints by content and nothing else, so a bf16 file has to
+    be asked for or it is quantized to the int8 default on load. Its reference encoder is int8
+    whatever the VAE file, and that path also drifts between runs; an unquantized VAE encodes in
+    fp16 and reproduces bit for bit."""
     options = []
-    if "nvfp4" in checkpoint.lower():
+    dit = Path(checkpoint).name.lower()
+    if "nvfp4" in dit:
         options.append("quant=dit=nvfp4")
+    elif "bf16" in dit:
+        options.append("quant=dit=bf16")
     if "int4" in text_encoder.lower() or "w4a8" in text_encoder.lower():
         options.append("quant=text=w4a8")
+    if "int8" not in Path(video_vae).name.lower():
+        options.append("quant=vae-video-enc=fp16")
     return options
 
 
@@ -216,7 +210,7 @@ def generation_options(job):
     knots = job["knots"]
     options = [
         f"checkpoint={job['checkpoint']}", f"text-encoder={job['text_encoder']}",
-        f"video-vae={job['video_vae']}", f"video-vae-decode={job['video_vae']}",
+        f"video-vae={job['video_vae']}", f"video-vae-decode={job.get('video_vae_decode') or job['video_vae']}",
         f"audio-vae={job['audio_vae']}", f"tokenizer={job['tokenizer']}",
         f"vram-budget={job['vram_budget']}", f"sampler={job['sampler']}",
         # knots= alone. Do NOT add steps= alongside it: h3's parse() copies common.steps, then
@@ -227,7 +221,7 @@ def generation_options(job):
         f"knots={knots}", f"shift={job.get('shift', '12/3')}", f"audio={job.get('audio_mode', 'generate')}",
         "preview=off",
     ]
-    options.extend(model_quant_options(job["checkpoint"], job["text_encoder"]))
+    options.extend(model_quant_options(job["checkpoint"], job["text_encoder"], job["video_vae"]))
     # Attention, mapped from the ComfyUI-native workflow's PathchSageAttentionKJ ("auto") and
     # BlockSparseAttention ("spark-attn", min_tokens=12288). Tela expresses these as attention
     # precision and QKV chunking rather than the same knobs, so "auto"/"off" leave its defaults.
@@ -280,9 +274,6 @@ def generation_options(job):
         if upscaling.get("loras") is not None:
             options.append("upscaling-lora=none")
             options.extend(f"upscaling-lora={spec}" for spec in upscaling["loras"])
-        # Pass 1's latent is the one the next clip in a chain pins; read_latent() brings it back.
-        if job.get("pass1_latent_out"):
-            options.append(f"pass1-latent-out={job['pass1_latent_out']}")
     return options
 
 
@@ -494,11 +485,6 @@ def render(job, output):
             audio = np.zeros((steps * 800, 2), dtype=np.float32)
             audio_rate = 32000
         data = dict(latent=latent, audio=audio, audio_rate=audio_rate)
-        if job.get("upscaling") and job.get("pass1_latent_out"):
-            pass1 = Path(job["pass1_latent_out"])
-            if not pass1.is_file():
-                raise RuntimeError(f"Tela wrote no first-pass latent to {pass1}")
-            data["latent_pass1"] = read_latent(pass1, (shape[0], shape[1], job["height"] // 16, job["width"] // 16))
         if job.get("preview", True):
             frames_shape = (result.frame_count, result.height, result.width, 3)
             data["frames"] = np.ctypeslib.as_array(result.frames, shape=(int(np.prod(frames_shape)),)).reshape(frames_shape)

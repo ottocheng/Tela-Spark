@@ -90,6 +90,25 @@ class ResyncWorkflowsTest(unittest.TestCase):
         self.assertEqual(resync_workflows._default_type("lora_stack"), "TELA_SPARK_LORA_STACK")
         self.assertEqual(resync_workflows._default_type("upscaling_lora_stack"), "TELA_SPARK_LORA_STACK")
 
+    def test_a_widget_the_node_gained_gets_its_default_in_both_value_lists(self):
+        # ComfyUI restores widget values by position, so a new widget needs a value in both lists too.
+        node = {
+            "type": "TelaSparkMotionContextCanvasLatent",
+            "inputs": [{"name": "latent_path", "type": "STRING", "widget": {"name": "latent_path"}, "link": None}],
+            "widgets_values": [""],
+            "widgets_values_named": {"latent_path": ""},
+        }
+        report = resync_workflows.resync_node(node, ["latent_path", "video_path"], {"video_path": ""})
+        self.assertEqual(report, (0, []))
+        self.assertEqual(node["widgets_values"], ["", ""])
+        self.assertEqual(node["widgets_values_named"], {"latent_path": "", "video_path": ""})
+
+    def test_node_schemas_record_each_widgets_default(self):
+        schemas = resync_workflows.node_schemas()
+        canvas = schemas["TelaSparkMotionContextCanvasLatent"]
+        self.assertEqual(canvas["widgets"][-1], "video_path")
+        self.assertEqual(canvas["defaults"]["video_path"], "")
+
     def test_live_schema_covers_pack_nodes_and_has_no_spark_tau(self):
         schema = resync_workflows.live_schema()
         self.assertTrue({"TelaSparkFL2VASampler", "TelaSparkRef2VASampler"} <= set(schema))

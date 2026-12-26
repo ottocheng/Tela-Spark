@@ -53,14 +53,24 @@ def node_schemas():
     for node_class in _pack_node_classes():
         schema = node_class.define_schema()
         inputs = schema.inputs or []
-        widgets = []
+        widgets, defaults = [], {}
         for port in inputs:
             if port.get("type") in ("Combo", "Float", "Int", "String", "Boolean") and not port.get("force_input"):
                 widgets.append(port["id"])
+                defaults[port["id"]] = _port_default(port)
                 if port["id"] == "seed":
                     widgets.append("control_after_generate")
-        schemas[schema.node_id] = {"inputs": [port["id"] for port in inputs], "widgets": widgets}
+        schemas[schema.node_id] = {"inputs": [port["id"] for port in inputs], "widgets": widgets, "defaults": defaults}
     return schemas
+
+
+def _port_default(port):
+    """A widget's default: the one it declares, else the default of its type."""
+    if "default" in port:
+        return port["default"]
+    if port["type"] == "Combo":
+        return port.get("options", [None])[0]
+    return {"String": "", "Boolean": False, "Int": 0, "Float": 0.0}.get(port["type"])
 
 
 def live_schema():
@@ -89,7 +99,23 @@ def drop_removed_widgets(node, order):
     return dropped
 
 
-def resync_node(node, order):
+def add_new_widgets(node, order, defaults):
+    """Give a widget the node gained its default in both value lists, in schema order."""
+    named, positional = node.get("widgets_values_named"), node.get("widgets_values")
+    if not isinstance(named, dict):
+        return
+    aligned = isinstance(positional, list) and len(positional) == len(named)
+    for name in order:
+        if name not in named and name in defaults:
+            named[name] = defaults[name]
+    if aligned:
+        widgets = [name for name in order if name in named]
+        if "control_after_generate" in named:
+            widgets.insert(widgets.index("seed") + 1, "control_after_generate")
+        positional[:] = [named[name] for name in widgets]
+
+
+def resync_node(node, order, defaults=None):
     """Bring one pack node in line with `order`.
 
     Returns (links carried, widgets dropped), or None when a link sits on a socket that no longer
@@ -106,6 +132,7 @@ def resync_node(node, order):
         return None
 
     dropped = drop_removed_widgets(node, order)
+    add_new_widgets(node, order, defaults or {})
     rebuilt = []
     for name in order:
         item = saved.get(name)
@@ -164,7 +191,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    schemas = live_schema()
+    schemas = node_schemas()
     changed = 0
     for path in args.workflows or DEFAULT_TARGETS:
         if not os.path.exists(path):
@@ -175,17 +202,17 @@ def main():
             continue
         touched = False
         for node in workflow["nodes"]:
-            order = schemas.get(node.get("type"))
-            if order is None:
+            schema = schemas.get(node.get("type"))
+            if schema is None:
                 continue
-            report = resync_node(node, order)
+            report = resync_node(node, schema["inputs"], schema["defaults"])
             if report is None:
                 print(f"  !! {os.path.basename(path)}: {node['type']} has links on sockets that no longer exist; "
                       "left untouched")
                 continue
             links, dropped = report
             resync_links(workflow, node)
-            print(f"  {os.path.basename(path)}: {node['type']}, {len(order)} inputs, {links} links carried by name"
+            print(f"  {os.path.basename(path)}: {node['type']}, {len(schema['inputs'])} inputs, {links} links carried by name"
                   + (f", dropped {', '.join(dropped)}" if dropped else ""))
             touched = True
         if touched:

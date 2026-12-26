@@ -57,25 +57,16 @@ class SamplerNodeTest(unittest.TestCase):
                                                 (), [], None, None, upscaling=upscaling)
         self.assertEqual(labels, ["[Pass 1]", ("[Pass 1]", "[Pass 2]")])
 
-    def test_upscaling_job_brings_back_the_first_pass_latent_for_the_chain(self):
-        """Pass 1's latent is the one the next clip pins. The job names the file the engine writes it to,
-        and a render that came back with it carries it as pass1_samples beside the final samples."""
-        first_pass = np.full((24, 12, 32, 20), 7, dtype=np.float32)
-        requested = []
+    def test_an_upscaling_job_names_no_first_pass_latent(self):
+        """The canvas comes from the previous clip's video, so nothing asks the engine to write pass 1's latent."""
+        seen = []
 
         def fake_latent_process(_cmd, output, *_args, **kwargs):
-            config = json.loads(pathlib.Path(_cmd[2]).read_text(encoding="utf-8"))
-            requested.append(config.get("pass1_latent_out"))
+            seen.append(json.loads(pathlib.Path(_cmd[2]).read_text(encoding="utf-8")))
             output.with_suffix(".log").write_text("stages sample_ms=12.3\n", encoding="utf-8")
-            arrays = dict(
-                latent=np.zeros((24, 12, 64, 40), dtype=np.float32),
-                audio=np.zeros((52000, 2), dtype=np.float32),
-                audio_rate=np.int64(32000),
-                frames=np.zeros((39, 512, 320, 3), dtype=np.uint8),
-            )
-            if config.get("pass1_latent_out"):
-                arrays["latent_pass1"] = first_pass
-            np.savez(output, **arrays)
+            np.savez(output, latent=np.zeros((24, 12, 64, 40), dtype=np.float32),
+                     audio=np.zeros((52000, 2), dtype=np.float32), audio_rate=np.int64(32000),
+                     frames=np.zeros((39, 512, 320, 3), dtype=np.uint8))
 
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
@@ -87,22 +78,52 @@ class SamplerNodeTest(unittest.TestCase):
             tok = root / "runtime" / "assets" / "qwen2-tokenizer"
             tok.mkdir(parents=True)
             (tok / "vocab.json").write_text("{}", encoding="utf-8")
-            latents = []
             with patch.object(latent_node, "find_executable", return_value=fake_exe), \
                  patch.object(latent_node.folder_paths, "get_temp_directory", return_value=str(root / "temp")), \
                  patch.object(latent_node.folder_paths, "get_full_path_or_raise", return_value=str(fake_exe)), \
                  patch.object(latent_node, "resolve_weight", return_value=fake_exe), \
                  patch.object(latent_node, "run_output_process", side_effect=fake_latent_process):
-                for upscaling in (None, dict(width=640, height=1024, knots="0.9,0", cfg=1.0, shift=12.0, loras=None)):
-                    latent, _audio, _frames = latent_node.generate_latent(
-                        "ckpt.safetensors", "prompt", (320, 512, 39), 1, "auto", "euler", "1,0",
-                        (), [], None, None, upscaling=upscaling)
-                    latents.append(latent)
-        self.assertIsNone(requested[0], "a one-pass render has no first pass to save")
-        self.assertTrue(pathlib.Path(requested[1]).is_relative_to(root / "temp") and str(requested[1]).endswith(".safetensors"),
-                        "the first pass's latent is asked for inside the render's own temp folder")
-        self.assertNotIn("pass1_samples", latents[0])
-        torch.testing.assert_close(latents[1]["pass1_samples"], torch.from_numpy(first_pass).unsqueeze(0))
+                latent_node.generate_latent(
+                    "ckpt.safetensors", "prompt", (320, 512, 39), 1, "auto", "euler", "1,0",
+                    (), [], None, None, upscaling=dict(width=640, height=1024, knots="0.9,0", cfg=1.0, shift=12.0, loras=None))
+        self.assertNotIn("pass1_latent_out", seen[0])
+
+    def test_an_unquantized_vae_encodes_while_the_int8_build_decodes(self):
+        """The engine decodes in int8 only, so a VAE that is not an int8 build names the encoder and
+        the int8 build is looked up for the decoder."""
+        seen = []
+
+        def fake_latent_process(_cmd, output, *_args, **kwargs):
+            config = json.loads(pathlib.Path(_cmd[2]).read_text(encoding="utf-8"))
+            seen.append((pathlib.Path(config["video_vae"]).name, config.get("video_vae_decode")))
+            output.with_suffix(".log").write_text("stages sample_ms=12.3\n", encoding="utf-8")
+            np.savez(output, latent=np.zeros((24, 12, 32, 20), dtype=np.float32),
+                     audio=np.zeros((52000, 2), dtype=np.float32), audio_rate=np.int64(32000),
+                     frames=np.zeros((39, 512, 320, 3), dtype=np.uint8))
+
+        def resolve_weight(category, selection, default_filename=None):
+            return pathlib.Path("F:/vae") / str(selection)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            fake_exe = root / "runtime" / "bin" / "tela"
+            fake_exe.parent.mkdir(parents=True)
+            fake_exe.write_bytes(b"exe")
+            (fake_exe.parent.parent / "lib").mkdir()
+            (fake_exe.parent.parent / "lib" / "libh3.so").write_bytes(b"library")
+            tok = root / "runtime" / "assets" / "qwen2-tokenizer"
+            tok.mkdir(parents=True)
+            (tok / "vocab.json").write_text("{}", encoding="utf-8")
+            with patch.object(latent_node, "find_executable", return_value=fake_exe), \
+                 patch.object(latent_node.folder_paths, "get_temp_directory", return_value=str(root / "temp")), \
+                 patch.object(latent_node.folder_paths, "get_full_path_or_raise", return_value=str(fake_exe)), \
+                 patch.object(latent_node, "resolve_weight", side_effect=resolve_weight), \
+                 patch.object(latent_node, "run_output_process", side_effect=fake_latent_process):
+                for vae in ("minimax_h3_video_vae_fp16.safetensors", "minimax_h3_video_vae_int8_convrot.safetensors"):
+                    latent_node.generate_latent("ckpt.safetensors", "prompt", (320, 512, 39), 1, "auto", "euler", "1,0",
+                                                (), [], None, None, video_vae=vae)
+        self.assertEqual(seen, [("minimax_h3_video_vae_fp16.safetensors", "F:/vae/minimax_h3_video_vae_int8_convrot.safetensors"),
+                                ("minimax_h3_video_vae_int8_convrot.safetensors", None)])
 
     def test_advanced_widgets_are_optional_and_keep_their_order(self):
         for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):

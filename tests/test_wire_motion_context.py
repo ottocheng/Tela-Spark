@@ -24,12 +24,12 @@ def mc_workflow():
              "inputs": [{"name": "length", "type": "INT", "widget": {"name": "length"}, "link": 1}],
              "outputs": [{"name": "LATENT", "type": "LATENT", "links": [2]}]},
             {"id": 14, "type": "TelaSparkMotionContextCanvasLatent", "pos": [400, 0], "order": 3,
-             "widgets_values_named": {"latent_path": "", "frames": 90, "tail_frames": 16, "enabled": True, "geiru_drop": False},
-             "inputs": [{"name": "latent_path", "type": "STRING", "link": None},
-                        {"name": "frames", "type": "INT", "link": None},
+             "widgets_values_named": {"frames": 90, "tail_frames": 16, "enabled": True, "geiru_drop": False, "video_path": ""},
+             "inputs": [{"name": "frames", "type": "INT", "link": None},
                         {"name": "tail_frames", "type": "INT", "link": None},
                         {"name": "enabled", "type": "BOOLEAN", "link": 6},
-                        {"name": "geiru_drop", "type": "BOOLEAN", "link": None}],
+                        {"name": "geiru_drop", "type": "BOOLEAN", "link": None},
+                        {"name": "video_path", "type": "STRING", "link": None}],
              "outputs": [{"name": "canvas_latent_path", "type": "STRING", "slot_index": 0, "links": [3]}]},
             {"id": 15, "type": "TelaSparkMotionContextMask", "pos": [400, 200], "order": 4, "widgets_values": [90, 16, True],
              "inputs": [{"name": "frames", "type": "INT", "link": None},
@@ -55,7 +55,7 @@ def mc_workflow():
              "outputs": []},
         ],
         "links": [[1, 1, 1, 2, 0, "INT"], [2, 2, 0, 10, 0, "LATENT"], [3, 14, 0, 10, 1, "STRING"],
-                  [4, 15, 0, 10, 2, "STRING"], [5, 19, 0, 15, 2, "BOOLEAN"], [6, 19, 0, 14, 3, "BOOLEAN"]],
+                  [4, 15, 0, 10, 2, "STRING"], [5, 19, 0, 15, 2, "BOOLEAN"], [6, 19, 0, 14, 2, "BOOLEAN"]],
     }
 
 
@@ -135,10 +135,41 @@ class WireMotionContextTest(unittest.TestCase):
         workflow = mc_workflow()
         canvas = next(node for node in workflow["nodes"] if node["id"] == 14)
         canvas.pop("widgets_values_named")
-        canvas["widgets_values"] = ["", 90, 39, True, False]
+        canvas["widgets_values"] = [90, 39, True, False, ""]
         wire_motion_context.wire(workflow)
         number, _slot = fed(workflow, 14, "tail_frames")
         self.assertEqual(number["widgets_values"], [39], "not the default 22")
+
+    def test_the_obsolete_save_latent_node_is_removed_with_its_links(self):
+        # The canvas comes from the previous clip's video now; a workflow saved with the latent-carry
+        # pack still has MC: Save clip latent fed from the sampler's first output.
+        workflow = mc_workflow()
+        workflow["nodes"].append({"id": 20, "type": "TelaSparkRef2VASampler", "pos": [0, 0], "inputs": [],
+                                  "outputs": [{"name": "video_latent", "type": "LATENT", "slot_index": 0, "links": [8, 9]}]})
+        workflow["nodes"].append({"id": 17, "type": "TelaSparkMotionContextSaveLatent", "pos": [0, 0],
+                                  "inputs": [{"name": "latent", "type": "LATENT", "link": 9}], "outputs": [],
+                                  "widgets_values": ["mc/latent"]})
+        workflow["nodes"].append({"id": 99, "type": "CreateVideo", "pos": [0, 0],
+                                  "inputs": [{"name": "video", "type": "VIDEO", "link": 8}], "outputs": []})
+        workflow["links"] += [[8, 20, 0, 99, 0, "LATENT"], [9, 20, 0, 17, 0, "LATENT"]]
+        workflow["last_link_id"] = 9
+        wired = wire_motion_context.wire(workflow)
+        self.assertTrue(any("Save clip latent" in line for line in wired))
+        self.assertNotIn(17, [node["id"] for node in workflow["nodes"]])
+        self.assertEqual([link[0] for link in workflow["links"] if link[0] in (8, 9)], [8])
+        sampler = next(node for node in workflow["nodes"] if node["id"] == 20)
+        self.assertEqual(sampler["outputs"][0]["links"], [8])
+
+    def test_a_workflow_without_the_canvas_node_loses_the_save_latent_node_too(self):
+        # The plain templates ended in MC: Save clip latent so that a chain could start from them.
+        workflow = mc_workflow()
+        workflow["nodes"] = [node for node in workflow["nodes"] if node["type"] != "TelaSparkMotionContextCanvasLatent"]
+        workflow["nodes"].append({"id": 17, "type": "TelaSparkMotionContextSaveLatent", "pos": [0, 0],
+                                  "inputs": [{"name": "latent", "type": "LATENT", "link": 9}], "outputs": [], "widgets_values": []})
+        workflow["links"].append([9, 10, 0, 17, 0, "LATENT"])
+        report = wire_motion_context.wire(workflow)
+        self.assertTrue(report and "Save clip latent" in report[0])
+        self.assertNotIn(17, [node["id"] for node in workflow["nodes"]])
 
     def test_a_workflow_without_the_canvas_node_is_left_alone(self):
         workflow = mc_workflow()

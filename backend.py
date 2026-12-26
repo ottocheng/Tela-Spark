@@ -67,8 +67,8 @@ ENGINE_PASSTHROUGH = (
     ("canvas", "canvas", "text", "", None, "Canvas",
      "Path to a canvas image."),
     ("canvas_latent", "canvas-latent", "text", "", None, "Canvas Latent",
-     "Path to a latent from a previous render (MC: Save clip latent). Pins it directly and "
-     "skips the VAE encode, which removes the per-link round trip that darkens a long chain."),
+     "Path to a canvas latent (MC: Build Canvas writes it from the previous clip's video). "
+     "Pins its carried rows directly and skips the VAE encode."),
     ("canvas_strength", "canvas-strength", "float", 1.0, None, "Canvas Strength",
      "How hard the pinned canvas rows are enforced. 1.0 duplicates them exactly; below 1.0 the "
      "model regenerates the region guided by the previous clip, so accumulated artifacts stop "
