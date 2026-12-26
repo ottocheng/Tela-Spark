@@ -360,7 +360,9 @@ Rules that matter:
 - **A cut is carried frames 0.** The clip then renders standalone, on its own timeline. With frames
   carried, open the prompt on the carried frame's framing — pinned frames are not a suggestion, and
   the model merges them with whatever the prompt describes — and expect every timestamp 22 frames
-  (0.92 s) later than written, because the carried head takes that long.
+  (0.92 s) later than written, because the carried head takes that long. A shot whose prompt opens
+  on a new shot is therefore a cut: chained, the two shots merge and its first two seconds come out
+  soft (measured, same prompt and seed: sharpness 25–50 chained against 53–92 as a cut).
 - **Save the untrimmed render's latent, never the trimmed output's.** The next clip continues from
   the real frames, including the pinned head it inherited.
 - **Audio is not pinned.** Only the picture is a literal continuation. `source_audio` forces the
