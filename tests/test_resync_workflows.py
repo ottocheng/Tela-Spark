@@ -106,6 +106,32 @@ class ExampleWorkflowTest(unittest.TestCase):
     def load(self, path):
         return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
 
+    def test_the_mc_column_carries_pins_and_trims_one_number_and_follows_the_canvas(self):
+        """One number says how many frames the previous clip lends: the canvas carries it, the mask pins it
+        and trim takes it off the saved video. The mask and trim also follow the canvas node's output, so a
+        clip with no previous latent, or the switch off, renders plain: nothing pinned, nothing trimmed.
+        And the MC nodes take the clip's length from the same node the empty latent does."""
+        for path in resync_workflows.DEFAULT_TARGETS:
+            workflow = self.load(path)
+            nodes = {node["id"]: node for node in workflow["nodes"]}
+            mc = {node["type"].removeprefix("TelaSparkMotionContext"): node for node in nodes.values()
+                  if node["type"].startswith("TelaSparkMotionContext")}
+            if "CanvasLatent" not in mc:
+                continue
+            with self.subTest(workflow=pathlib.Path(path).name):
+                def fed(node, name):
+                    entry = next(e for e in node["inputs"] if e["name"] == name)
+                    return nodes[next(link[1] for link in workflow["links"] if link[0] == entry["link"])]["id"]
+
+                self.assertEqual(fed(mc["Mask"], "canvas_latent_path"), mc["CanvasLatent"]["id"])
+                self.assertEqual(fed(mc["Trim"], "canvas_latent_path"), mc["CanvasLatent"]["id"])
+                carried = fed(mc["CanvasLatent"], "tail_frames")
+                self.assertEqual(fed(mc["Mask"], "pin_frames"), carried)
+                self.assertEqual(fed(mc["Trim"], "trim_frames"), carried)
+                self.assertEqual(fed(mc["Mask"], "frames"), fed(mc["CanvasLatent"], "frames"))
+                length = next(n for n in nodes.values() if n["type"] == "EmptyMiniMaxH3LatentAV")
+                self.assertEqual(fed(mc["CanvasLatent"], "frames"), fed(length, "length"))
+
     def test_every_pack_nodes_inputs_follow_the_schema_order(self):
         """Every Tela node's saved input list is rebuilt from the schema, samplers included, so a
         link's slot never depends on where an older save put an input."""

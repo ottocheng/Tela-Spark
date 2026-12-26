@@ -166,9 +166,9 @@ strip them — a partial LoRA loads, renders, and is subtly wrong.
 | **Tela-Spark Add LoRA** | `TelaSparkAddLoRA` | Appends one LoRA to a stack. Chain several. |
 | **Tela-Spark Resolution** | `TelaSparkResolution` | Picks one of five 768P or 2K presets, including `1:1 (768P) - 768 x 768`. Outputs `width`/`height` for pass 1 and `upscaling`, `upscaling_width`, `upscaling_height` for the sampler. |
 | **Tela-Spark Check Runtime** | `TelaSparkCheckRuntime` | Confirms the runtime starts and CUDA initialises. Run this first. |
-| **MC: Build canvas latent** | `TelaSparkMotionContextCanvasLatent` | Carries the previous clip's latent into the pin window of the next render. |
+| **MC: Build canvas latent** | `TelaSparkMotionContextCanvasLatent` | Carries the previous clip's first-pass latent into the pin window of the next render. |
 | **MC: Build mask** | `TelaSparkMotionContextMask` | The mask that says which frames are pinned. |
-| **MC: Save clip latent** | `TelaSparkMotionContextSaveLatent` | Writes this render's latent so the next run can pin it directly. |
+| **MC: Save clip latent** | `TelaSparkMotionContextSaveLatent` | Writes the latent this render's first pass sampled, so the next run can pin it directly. |
 | **MC: Trim pinned head** | `TelaSparkMotionContextTrim` | Drops the pinned frames from the finished clip. |
 
 Both samplers output `video_latent` (LATENT), `audio` (AUDIO) and `images` (IMAGE).
@@ -327,9 +327,11 @@ nothing is lost per join.
 ```
 run N    Sampler ─▶ MC Save clip latent ─▶ writes a .safetensors
 run N+1  type that path into MC Build canvas latent . latent_path
-         MC Build canvas latent ─▶ canvas_latent_path ─┐
-         MC Build mask ──────────▶ mask_path ──────────┴▶ Sampler
-         Sampler.images ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo
+         MC Build canvas latent ─▶ canvas_latent_path ─┬─▶ Sampler . canvas_latent
+                                                        ├─▶ MC Build mask . canvas_latent_path
+                                                        └─▶ MC Trim pinned head . canvas_latent_path
+         MC Build mask ─▶ mask_path ─▶ Sampler . mask
+         Sampler . images, audio ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo
 ```
 
 `MC Build canvas latent` reads the previous run's latent and relocates its tail rows into the pin
@@ -342,6 +344,20 @@ Rules that matter:
 - **Polarity is black / 0 = pin, white / 255 = sample.** The mask is an mp4, so it may vary per frame.
 - **Canvas length must be `17 × n + 5`**, at least as long as the render, and `pin_frames` must
   match the tail the canvas received.
+- **A latent cannot be resized.** `MC Save clip latent` writes the latent the *first pass* sampled
+  (the 768P one of a 2K render), because that is the grid the next clip's pass 1 samples again. The
+  engine refuses a canvas on any other grid. A clip rendered before this saved its 2K latent: render
+  it again before chaining from it.
+- **At 2K the carried head is there to continue from, not to show.** Pass 1 pins the carried rows
+  exactly on the 768P grid and pass 2 pins them again, so the clip follows the previous one's exact
+  frames. A pinned row is never refined, so at 2K the head is the raw enlargement of the 768P rows
+  and decodes with faint contour lines; the frames generated after it are clean. That is why
+  `MC Trim` takes the head off. Refining the head instead was measured worse: two steps from denoise
+  0.5 re-draw the pose, and the generated frames follow the new one.
+- **A cut is carried frames 0.** The clip then renders standalone, on its own timeline. With frames
+  carried, open the prompt on the carried frame's framing — pinned frames are not a suggestion, and
+  the model merges them with whatever the prompt describes — and expect every timestamp 22 frames
+  (0.92 s) later than written, because the carried head takes that long.
 - **Save the untrimmed render's latent, never the trimmed output's.** The next clip continues from
   the real frames, including the pinned head it inherited.
 - **Audio is not pinned.** Only the picture is a literal continuation. `source_audio` forces the
@@ -353,9 +369,23 @@ Rules that matter:
   join; 17 frames is one whole latent cycle, so the arithmetic stays exact.
 
 Latent carry cannot be wired inside one graph (it would be a dependency cycle): `latent_path` is a
-field you type the last run's path into, not a socket. A single boolean drives `enabled` on canvas
-latent, mask and trim; off makes the first two emit an empty path (the sampler then treats them as
-absent) and trim pass through untouched, so the workflow collapses to a plain render.
+field you type the last run's path into, not a socket.
+
+The canvas node decides, and the other two follow it. Mask and Trim take its `canvas_latent_path`
+output: when that is empty there is nothing to continue from, so no frame is pinned and none is
+trimmed, and the render is a plain one from the empty latent. That happens with the switch off, and
+with it on when there is no previous clip — a blank path, or one whose run has not happened yet. An
+`_mc` workflow can therefore stay as it is for the first shot of a chain.
+
+One number says how many frames the previous clip lends. The shipped examples feed `tail_frames`,
+`pin_frames` and `trim_frames` from a single Int node, so the saved video always has exactly the
+carried head taken off it, and both `frames` come from the clip length. `scripts/wire_motion_context.py`
+puts that wiring on a saved MC workflow (run `scripts/resync_workflows.py` on it first if it was
+saved against an older pack):
+
+```
+python scripts/wire_motion_context.py --dry-run my_workflow.json
+```
 
 ---
 
@@ -425,7 +455,7 @@ cause, the arithmetic and the dead ends for each.
 | 5 | `--canvas-latent`, `--canvas-strength` | Pin the previous render's latent and skip the VAE round trip. |
 | 6 | Spark's row ceiling raised to 524,288 rows | The reblock runs at sizes it used to refuse; a 209-frame 1080p remake (252,960 rows) now renders with Spark, at 1711 s of DiT against about 3040 s dense on a GB10. |
 | 7 | adaln width read from the checkpoint header | A LoRA trained against either adaln layout resolves. |
-| 8 | Two-pass upscaling in one engine session: options `upscaling-size`, `upscaling-knots`, `upscaling-lora`, `upscaling-cfg`; the samplers' `upscaling*` inputs; `[Pass 1]`/`[Pass 2]` log labels | Pass 2 upscales pass 1's latent and samples it in the same session, decoding once. |
+| 8 | Two-pass upscaling in one engine session: options `upscaling-size`, `upscaling-knots`, `upscaling-lora`, `upscaling-cfg`, `pass1-latent-out`; the samplers' `upscaling*` inputs; `[Pass 1]`/`[Pass 2]` log labels | Pass 2 upscales pass 1's latent and samples it in the same session, decoding once. |
 
 To build the engine without ComfyUI, use [`tela-spark-patch/build.sh`](tela-spark-patch/build.sh).
 It takes the same `TELA_CUDA_ARCH` variable as `install.py`.

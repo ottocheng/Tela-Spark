@@ -148,11 +148,11 @@ def _default_type(name):
         return "IMAGE"
     if name.startswith("ref_audio_") or name.startswith("ref_video_audio_") or name == "source_audio":
         return "AUDIO"
-    if name in ("samples", "target"):
+    if name == "samples":
         return "LATENT"
     if name in ("lora_stack", "upscaling_lora_stack"):
         return "TELA_SPARK_LORA_STACK"
-    if name in ("prompt", "canvas_latent", "mask", "refmod"):
+    if name in ("prompt", "canvas_latent", "canvas_latent_path", "mask", "refmod"):
         return "STRING"
     return ""
 

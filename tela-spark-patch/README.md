@@ -47,8 +47,9 @@ python install.py            # from the pack folder; see the pack README
 7. **adaln width read from the checkpoint header** — a LoRA trained against either adaln layout
    resolves.
 8. **Two-pass upscaling in one engine session** — engine options `upscaling-size`, `upscaling-knots`,
-   `upscaling-lora` and `upscaling-cfg`, the samplers' `upscaling*` inputs, and `[Pass 1]`/`[Pass 2]` log
-   labels. Pass 2 upscales pass 1's latent and samples it in the same session, decoding once.
+   `upscaling-lora`, `upscaling-cfg` and `pass1-latent-out`, the samplers' `upscaling*` inputs, and
+   `[Pass 1]`/`[Pass 2]` log labels. Pass 2 upscales pass 1's latent and samples it in the same session,
+   decoding once.
 
 `ENGINE_PATCHES.md` has the root cause, the arithmetic and the dead ends for each.
 

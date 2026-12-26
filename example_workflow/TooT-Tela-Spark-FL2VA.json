@@ -2,7 +2,7 @@
  "id": "84079a79-3080-4835-af92-abfafe155a0f",
  "revision": 0,
  "last_node_id": 21,
- "last_link_id": 32,
+ "last_link_id": 39,
  "nodes": [
   {
    "id": 1,
@@ -332,7 +332,9 @@
      "name": "INT",
      "type": "INT",
      "links": [
-      4
+      4,
+      38,
+      39
      ]
     },
     {
@@ -691,7 +693,7 @@
      "widget": {
       "name": "frames"
      },
-     "link": null
+     "link": 38
     },
     {
      "localized_name": "tail_frames",
@@ -700,7 +702,7 @@
      "widget": {
       "name": "tail_frames"
      },
-     "link": null
+     "link": 35
     },
     {
      "localized_name": "enabled",
@@ -719,11 +721,6 @@
       "name": "geiru_drop"
      },
      "link": null
-    },
-    {
-     "name": "target",
-     "type": "LATENT",
-     "link": null
     }
    ],
    "outputs": [
@@ -732,7 +729,9 @@
      "name": "canvas_latent_path",
      "type": "STRING",
      "links": [
-      27
+      27,
+      33,
+      34
      ]
     }
    ],
@@ -777,7 +776,7 @@
      "widget": {
       "name": "frames"
      },
-     "link": null
+     "link": 39
     },
     {
      "localized_name": "pin_frames",
@@ -786,7 +785,7 @@
      "widget": {
       "name": "pin_frames"
      },
-     "link": null
+     "link": 36
     },
     {
      "localized_name": "enabled",
@@ -796,6 +795,11 @@
       "name": "enabled"
      },
      "link": 21
+    },
+    {
+     "name": "canvas_latent_path",
+     "type": "STRING",
+     "link": 33
     }
    ],
    "outputs": [
@@ -851,7 +855,7 @@
      "widget": {
       "name": "trim_frames"
      },
-     "link": null
+     "link": 37
     },
     {
      "localized_name": "audio",
@@ -868,6 +872,11 @@
       "name": "enabled"
      },
      "link": 22
+    },
+    {
+     "name": "canvas_latent_path",
+     "type": "STRING",
+     "link": 34
     }
    ],
    "outputs": [
@@ -1693,6 +1702,52 @@
    },
    "color": "#322",
    "bgcolor": "#533"
+  },
+  {
+   "id": 22,
+   "type": "PrimitiveInt",
+   "pos": [
+    397.4106469149008,
+    712.8590666946458
+   ],
+   "size": [
+    300,
+    90
+   ],
+   "flags": {},
+   "order": 8,
+   "mode": 0,
+   "title": "MC: carried frames (0 = a cut)",
+   "inputs": [
+    {
+     "localized_name": "value",
+     "name": "value",
+     "type": "INT",
+     "widget": {
+      "name": "value"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "INT",
+     "name": "INT",
+     "type": "INT",
+     "slot_index": 0,
+     "links": [
+      35,
+      36,
+      37
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "PrimitiveInt"
+   },
+   "widgets_values": [
+    22
+   ]
   }
  ],
  "links": [
@@ -1855,6 +1910,62 @@
    12,
    0,
    "VIDEO"
+  ],
+  [
+   33,
+   14,
+   0,
+   15,
+   3,
+   "STRING"
+  ],
+  [
+   34,
+   14,
+   0,
+   16,
+   4,
+   "STRING"
+  ],
+  [
+   35,
+   22,
+   0,
+   14,
+   2,
+   "INT"
+  ],
+  [
+   36,
+   22,
+   0,
+   15,
+   1,
+   "INT"
+  ],
+  [
+   37,
+   22,
+   0,
+   16,
+   1,
+   "INT"
+  ],
+  [
+   38,
+   7,
+   1,
+   14,
+   1,
+   "INT"
+  ],
+  [
+   39,
+   7,
+   1,
+   15,
+   0,
+   "INT"
   ]
  ],
  "groups": [

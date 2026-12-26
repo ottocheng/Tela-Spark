@@ -12,9 +12,9 @@ clip N has to reach disk before clip N+1 can read it. These two nodes are that b
 writes the tail of the sampler's decoded frames, Load reads it back for `ref_video_0`.
 """
 
+import logging
 from pathlib import Path
 
-import comfy.utils
 import folder_paths
 import subprocess
 import tempfile
@@ -23,6 +23,8 @@ from comfy_api.latest import io
 from safetensors.torch import save_file
 
 from .backend import H3_FPS
+
+logger = logging.getLogger(__name__)
 
 # The tail length MiniMax's Motion Context opens on: 22 frames is the longest window that is a
 # whole number of latent steps without spending seconds of the render on frames you discard.
@@ -81,10 +83,11 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
                              tooltip="The full length of the clip being generated. Must be 17 * n + 5 "
                                      "(22, 39, 56, 73 ...). Set it to the same value as the sampler's "
                                      "latent length, or the pinned rows land in the wrong place."),
-                io.Int.Input("tail_frames", default=DEFAULT_TAIL_FRAMES, min=1, max=14400,
+                io.Int.Input("tail_frames", default=DEFAULT_TAIL_FRAMES, min=0, max=14400,
                              display_name="tail_frames",
                              tooltip="How many frames to carry over from the end of the previous clip. "
-                                     "The mask must pin the same number."),
+                                     "The mask must pin the same number. 0 carries nothing: this shot "
+                                     "starts on a cut and renders on its own timeline."),
                 io.Boolean.Input("enabled", default=True, display_name="enabled",
                                  tooltip="Off makes this node output an empty path, which the sampler "
                                          "treats as no canvas at all — the workflow then renders a "
@@ -95,9 +98,6 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
                                          "and its motion winds down, which stiffens the motion after "
                                          "the join; 17 frames is one whole latent cycle, so the "
                                          "arithmetic stays exact."),
-                io.Latent.Input("target", optional=True,
-                                tooltip="This clip's empty latent. When connected, a saved latent of "
-                                        "another size is fitted to it."),
             ],
             outputs=[
                 io.String.Output("canvas_latent_path", display_name="canvas_latent_path",
@@ -106,8 +106,8 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, latent_path, frames, tail_frames, enabled=True, geiru_drop=False, target=None):
-        if not enabled:
+    def execute(cls, latent_path, frames, tail_frames, enabled=True, geiru_drop=False):
+        if not enabled or int(tail_frames) == 0:
             return io.NodeOutput("")
         full = _check_h3_frames(frames, "The canvas length")
         keep = int(tail_frames)
@@ -136,11 +136,11 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
                     f"Motion context: latent_path {raw_path!r} must be inside ComfyUI's output, "
                     f"input or temp directory."
                 )
-            raise FileNotFoundError(
-                f"Motion context: no latent at {str(latent_path)!r}. Point latent_path at the file "
-                f"MC: Save clip latent wrote on the previous run, or turn enabled off to render a "
-                f"standalone clip."
-            )
+            # Nothing to carry: the first clip of a chain, or a run that has not happened yet. The sampler
+            # starts from the empty latent, exactly as it does with the node switched off.
+            logger.info("[Tela-Spark] Motion context: %s; this clip starts from the empty latent",
+                        "no previous clip given" if not raw_path.strip() else f"no latent at {raw_path!r}")
+            return io.NodeOutput("")
 
         from safetensors.torch import load_file as _load, save_file as _save
 
@@ -171,11 +171,6 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
         # is why the carried head came out matching neither the tail nor the head.
         latent_rows = 2 if full <= 5 else (full - 5) // 17 * 5 + 2
         height, width = prev.shape[2], prev.shape[3]
-        if target is not None:
-            target_samples = target["samples"]
-            if target_samples.dim() == 5:
-                target_samples = target_samples[0]
-            _, latent_rows, height, width = target_samples.shape
         canvas_latent = torch.zeros((24, latent_rows, height, width),
                                     dtype=prev.dtype, device=prev.device)
         # Geiru drop: H3's last frames come out degraded and the motion winds down the way the
@@ -191,9 +186,6 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
             raise ValueError(f"The previous latent has {prev_rows} rows; "
                              f"{count} carried + {offset} dropped does not fit.")
         tail_rows = prev[:, source_end - count: source_end]
-        if height != prev.shape[2] or width != prev.shape[3]:
-            tail_rows = comfy.utils.bislerp(
-                tail_rows.permute(1, 0, 2, 3), width, height).permute(1, 0, 2, 3)
         for slot, row in enumerate(pinned):
             canvas_latent[:, row] = tail_rows[:, slot]
 
@@ -217,14 +209,17 @@ class TelaMotionContextMask(io.ComfyNode):
                 io.Int.Input("frames", default=39, min=5, max=14400, display_name="frames",
                              tooltip="The full length of the clip being generated, the same value as "
                                      "the Canvas node. Must be 17 * n + 5."),
-                io.Int.Input("pin_frames", default=DEFAULT_TAIL_FRAMES, min=1, max=14400,
+                io.Int.Input("pin_frames", default=DEFAULT_TAIL_FRAMES, min=0, max=14400,
                              display_name="pin_frames",
                              tooltip="How many leading frames to pin. Must match the tail length the "
                                      "Canvas node received, or the pinned run and the canvas "
-                                     "disagree and the seam tears."),
+                                     "disagree and the seam tears. 0 pins nothing: a cut."),
                 io.Boolean.Input("enabled", default=True, display_name="enabled",
                                  tooltip="Off makes this node output an empty path, so the sampler "
                                          "samples every frame instead of pinning the head."),
+                io.String.Input("canvas_latent_path", optional=True, force_input=True, display_name="canvas_latent_path",
+                                tooltip="The Canvas node's canvas_latent_path output. When it is empty "
+                                        "there is nothing to continue from, so no frame is pinned."),
             ],
             outputs=[
                 io.String.Output("mask_path", display_name="mask_path",
@@ -233,10 +228,10 @@ class TelaMotionContextMask(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, frames, pin_frames, enabled=True):
+    def execute(cls, frames, pin_frames, enabled=True, canvas_latent_path=None):
         import numpy as np
 
-        if not enabled:
+        if not enabled or int(pin_frames) == 0 or canvas_latent_path == "":
             return io.NodeOutput("")
         full = _check_h3_frames(frames, "The mask length")
         pin = int(pin_frames)
@@ -277,6 +272,9 @@ class TelaMotionContextTrim(io.ComfyNode):
                                  tooltip="Off passes the clip through untouched. Wire the same switch "
                                          "as the Canvas and Mask nodes so the whole chain turns off "
                                          "together."),
+                io.String.Input("canvas_latent_path", optional=True, force_input=True, display_name="canvas_latent_path",
+                                tooltip="The Canvas node's canvas_latent_path output. When it is empty "
+                                        "there was no carried head, so nothing is trimmed."),
             ],
             outputs=[
                 io.Image.Output("images", display_name="images",
@@ -288,8 +286,8 @@ class TelaMotionContextTrim(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, images, trim_frames, audio=None, enabled=True):
-        cut = int(trim_frames) if enabled else 0
+    def execute(cls, images, trim_frames, audio=None, enabled=True, canvas_latent_path=None):
+        cut = int(trim_frames) if enabled and canvas_latent_path != "" else 0
         count = int(images.shape[0])
         if cut == 0:
             return io.NodeOutput(images.detach().cpu().contiguous(), audio)
@@ -308,9 +306,10 @@ class TelaMotionContextTrim(io.ComfyNode):
         return io.NodeOutput(kept, trimmed)
 
 class TelaMotionContextSaveLatent(io.ComfyNode):
-    """Write the sampler's H3 video latent as safetensors for --canvas-latent.
+    """Write the latent the FIRST pass sampled, so the next run can pin it with --canvas-latent.
 
-    This is the fix for chain drift: the next run pins THIS latent instead of decoding the clip
+    That latent sits on the grid pass 1 samples again on the next clip, and a latent cannot be resized.
+    It is also the fix for chain drift: the next run pins THIS latent instead of decoding the clip
     to pixels and re-encoding it. Measured on a 1088x1920 chain, the pixel round trip cost about
     8 luma per link, uniform across R/G/B, while the source stayed flat.
     """
@@ -321,8 +320,8 @@ class TelaMotionContextSaveLatent(io.ComfyNode):
             node_id="TelaSparkMotionContextSaveLatent",
             display_name="Tela-Spark MC: Save clip latent",
             category="Tela-Spark",
-            description="Save this clip's H3 latent so the next run can pin it directly, with no "
-                        "decode/re-encode round trip.",
+            description="Save this clip's first-pass H3 latent so the next run can pin it directly, with "
+                        "no decode/re-encode round trip and no resampling.",
             is_output_node=True,
             inputs=[
                 io.Latent.Input("latent", display_name="latent",
@@ -341,7 +340,9 @@ class TelaMotionContextSaveLatent(io.ComfyNode):
     def execute(cls, latent, filename_prefix):
         from safetensors.torch import save_file
 
-        samples = latent["samples"]
+        # A two-pass render sampled its first pass on the grid the next clip's pass 1 samples; a single-pass
+        # render's own samples already sit there.
+        samples = latent["pass1_samples"] if "pass1_samples" in latent else latent["samples"]
         if samples.dim() != 5:
             raise ValueError(f"Expected an H3 video latent [c, t, h, w] batched, got shape {tuple(samples.shape)}.")
         # The engine reads a single clip as [24, t, h, w]; a batch of 1 is unwrapped here.

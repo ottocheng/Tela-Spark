@@ -170,7 +170,7 @@ Verified on a fresh seed at 0.33 MP: FL2VA produces a clean clip whose first fra
 picture, and Ref2VA with the fusion turbo LoRA still attaches 208 factor pairs and renders
 unchanged.
 
-**8. `options.h` + `options.cpp` + `stages.h` + `pipeline.cpp` — `--canvas-latent`, `--canvas-strength`**
+**8. `options.h` + `options.cpp` + `stages.h` + `pipeline.cpp` — `--canvas-latent`, `--canvas-strength`, `--pass1-latent-out`**
 
 Motion-context chaining normally pins the previous clip's *pixels*, which costs a VAE round trip per
 link — measured as a uniform ~8 luma loss per join, so a chain darkens monotonically. With
@@ -179,6 +179,10 @@ entirely.
 
 - Geometry must be explicit (`width`, `height`, `frames`), because the canvas video is what normally
   supplies it; `--canvas-latent` and `--canvas` are mutually exclusive. A mask still applies.
+- The canvas has to sit on the grid this render's first pass samples; a latent cannot be resized, so
+  one on another grid is refused with both sizes named. `--pass1-latent-out=<file>` is how the
+  previous render's first pass is kept for it: with `upscaling-size`, it writes that latent as a
+  float32 `[24, t, h, w]` safetensors before the second pass runs.
 - `--canvas-strength` (0, 1] says how hard the pinned rows are enforced. `1.0` reproduces them
   exactly, which also copies every artifact they carry. Below 1.0 the rows are blended toward noise
   (`z' = a·z + (1−a)·noise`) and their timestep relabelled to match, so the model regenerates the
@@ -242,6 +246,7 @@ once:
 | `upscaling-knots=<csv>` | none | Pass-2 sigmas, same format as `knots`. Required with `upscaling-size`. |
 | `upscaling-lora=<file[:strength[:mode]]>` | pass-1 LoRAs | Repeatable; `none` runs pass 2 without LoRAs. |
 | `upscaling-cfg=<float>` | 1.0 | Pass-2 CFG. Above 1 also encodes the negative prompt. |
+| `pass1-latent-out=<file>` | unset | Writes pass 1's latent there before pass 2: what the next clip in a chain pins. |
 
 - **Pass 2 is the canvas path.** `pack()` gained an overload that takes the geometry; pass 2 passes
   pass 1's geometry with width, height and `audio_t` swapped, because `geometry()` would resize the
@@ -265,9 +270,13 @@ once:
   windowed sampling, `dwd-adapter`, remake, and a `:fold` LoRA that differs between passes.
   All but the windowed check run before anything is encoded.
 - **Motion-context chains keep their pins.** With `canvas-latent` and a `mask`, pass 2 reduces the pixel
-  mask again on the 2K grid, so pass 2 leaves the pinned head as pass 1 made it. An upscaling render
-  also takes a `canvas-latent` on another grid (the previous clip's 2K output) and resamples it to the
-  pass-1 grid; without upscaling the size still has to match.
+  mask again on the 2K grid, so the refine leaves the pinned head as pass 1 made it instead of re-imagining
+  it. The pinned rows are the raw enlargement of the 768P ones and decode with contour lines, which is why
+  the carried head is trimmed off the delivered clip; letting pass 2 refine them was measured worse (two
+  steps from denoise 0.5 re-draw the pose, the generated frames follow it, and the join at the cut loosened
+  from 21 to 34 levels). The `canvas-latent` must be the previous render's first-pass latent
+  (`pass1-latent-out` writes it), which is the one on the grid pass 1 samples; a latent on another grid is
+  refused, never resampled.
 
 The log line `lora_adaln refolded 51 adaln projections (lora strength 0.8)` is the evidence that
 pass 2 runs the adaln folds at its own strength.

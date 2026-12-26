@@ -4,6 +4,7 @@ import ctypes as c
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 
 
@@ -168,6 +169,21 @@ def video_shape(width, height, frames, latent_floats):
     return shape
 
 
+def read_latent(path, shape):
+    """The "latent" tensor of the float32 safetensors file the engine wrote: pass 1's latent, for a chain.
+
+    Read with the standard library alone, because this process loads the engine and nothing of ComfyUI."""
+    import numpy as np
+
+    with open(path, "rb") as handle:
+        (header_bytes,) = struct.unpack("<Q", handle.read(8))
+        tensor = json.loads(handle.read(header_bytes))["latent"]
+        if tensor["dtype"] != "F32" or tensor["shape"] != list(shape):
+            raise RuntimeError(f"Tela's first-pass latent is {tensor['dtype']} {tensor['shape']}, "
+                               f"expected F32 {list(shape)}")
+        return np.frombuffer(handle.read(4 * int(np.prod(shape))), dtype=np.float32).reshape(shape)
+
+
 def model_quant_options(checkpoint, text_encoder):
     """Explicit `quant=` options matching what each file actually is.
 
@@ -264,6 +280,9 @@ def generation_options(job):
         if upscaling.get("loras") is not None:
             options.append("upscaling-lora=none")
             options.extend(f"upscaling-lora={spec}" for spec in upscaling["loras"])
+        # Pass 1's latent is the one the next clip in a chain pins; read_latent() brings it back.
+        if job.get("pass1_latent_out"):
+            options.append(f"pass1-latent-out={job['pass1_latent_out']}")
     return options
 
 
@@ -475,6 +494,11 @@ def render(job, output):
             audio = np.zeros((steps * 800, 2), dtype=np.float32)
             audio_rate = 32000
         data = dict(latent=latent, audio=audio, audio_rate=audio_rate)
+        if job.get("upscaling") and job.get("pass1_latent_out"):
+            pass1 = Path(job["pass1_latent_out"])
+            if not pass1.is_file():
+                raise RuntimeError(f"Tela wrote no first-pass latent to {pass1}")
+            data["latent_pass1"] = read_latent(pass1, (shape[0], shape[1], job["height"] // 16, job["width"] // 16))
         if job.get("preview", True):
             frames_shape = (result.frame_count, result.height, result.width, 3)
             data["frames"] = np.ctypeslib.as_array(result.frames, shape=(int(np.prod(frames_shape)),)).reshape(frames_shape)

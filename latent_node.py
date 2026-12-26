@@ -110,6 +110,8 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
         output_dir = Path(tempfile.mkdtemp(prefix="tela-spark-latent-", dir=temp_root))
         output = output_dir / "tela.npz"
         progress_file = output_dir / "progress.json"
+        # A two-pass render's first-pass latent: what the next clip in a chain pins.
+        pass1 = output_dir / "pass1.safetensors"
         config = work / "render.json"
         config.write_text(json.dumps({
             "library": str(library),
@@ -136,6 +138,7 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
             "engine_options": engine_options or {},
             "refmod": refmod or "",
             "upscaling": upscaling,
+            "pass1_latent_out": str(pass1) if upscaling else None,
         }), encoding="utf-8")
         worker = Path(__file__).resolve().with_name("latent_worker.py")
         prepare_vram_for_subprocess(model_management)
@@ -153,6 +156,8 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
             )
             with np.load(output, allow_pickle=False) as data:
                 latent = {"samples": torch.from_numpy(data["latent"]).unsqueeze(0)}
+                if "latent_pass1" in data.files:
+                    latent["pass1_samples"] = torch.from_numpy(data["latent_pass1"]).unsqueeze(0)
                 audio = {
                     "waveform": torch.from_numpy(data["audio"]).transpose(0, 1).unsqueeze(0).contiguous(),
                     "sample_rate": int(data["audio_rate"]),
@@ -162,3 +167,4 @@ def generate_latent(checkpoint, prompt, geometry, seed, vram_budget, sampler, kn
         finally:
             output.unlink(missing_ok=True)
             progress_file.unlink(missing_ok=True)
+            pass1.unlink(missing_ok=True)

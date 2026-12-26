@@ -1012,7 +1012,7 @@ index af95242..a9a4560 100644
  
  bool is_dit_overlay_tensor_name(std::string_view name) noexcept {
 diff --git a/native/src/models/h3/options.cpp b/native/src/models/h3/options.cpp
-index 4d23d35..0708f91 100644
+index 4d23d35..9e3f3a1 100644
 --- a/native/src/models/h3/options.cpp
 +++ b/native/src/models/h3/options.cpp
 @@ -38,8 +38,20 @@ struct ParseState {
@@ -1060,12 +1060,14 @@ index 4d23d35..0708f91 100644
    } else if (key == "guide-megapixels") {
      options.pack.guide_megapixels = positive<double>(key, value, value);
      options.pack.has_explicit_guide_megapixels = true;
-@@ -297,6 +326,13 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
+@@ -297,6 +326,15 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
      options.pack.keyframe_until = ku;
    } else if (key == "canvas") {
      set_opt_path(options.canvas, key, value);
 +  } else if (key == "canvas-latent") {
 +    set_opt_path(options.canvas_latent, key, value);
++  } else if (key == "pass1-latent-out") {
++    set_opt_path(options.pass1_latent_out, key, value);
 +  } else if (key == "canvas-strength") {
 +    const float a = number<float>(key, value, value);
 +    if (!(a > 0.f && a <= 1.f)) fail(key, value, "must be in (0, 1]");
@@ -1075,10 +1077,10 @@ index 4d23d35..0708f91 100644
      options.mask = engine::inpaint::parse_mask_spec(key, value);
    } else if (key == "denoise") {
 diff --git a/native/src/models/h3/options.h b/native/src/models/h3/options.h
-index 1993f27..1e2b5b7 100644
+index 1993f27..3fa2bc6 100644
 --- a/native/src/models/h3/options.h
 +++ b/native/src/models/h3/options.h
-@@ -52,6 +52,26 @@ struct Options : engine::Options {
+@@ -52,6 +52,30 @@ struct Options : engine::Options {
    std::filesystem::path first_frame;
    std::filesystem::path last_frame;
    std::filesystem::path canvas;
@@ -1094,6 +1096,10 @@ index 1993f27..1e2b5b7 100644
 +  // match, so the model REGENERATES the region guided by the previous clip instead of
 +  // duplicating it. Keep at 1.0 unless a chain is drifting.
 +  float canvas_strength = 1.f;
++  // With upscaling-size: the first pass's latent is written to this file as safetensors before the
++  // second pass runs. A chain's --canvas-latent has to be a latent sampled on the grid pass 1 samples —
++  // a latent cannot be resized — and this is the one worth saving.
++  std::filesystem::path pass1_latent_out;
 +  // Second pass: the first pass's latent is upscaled to upscaling_width x upscaling_height and sampled with
 +  // upscaling_knots. A zero size is one pass.
 +  int upscaling_width = 0, upscaling_height = 0;
@@ -1106,10 +1112,25 @@ index 1993f27..1e2b5b7 100644
    bool has_explicit_audio_mode = false;
    bool has_explicit_knots = false;
 diff --git a/native/src/models/h3/pack.cpp b/native/src/models/h3/pack.cpp
-index 175b883..79e7cd1 100644
+index 175b883..e895db8 100644
 --- a/native/src/models/h3/pack.cpp
 +++ b/native/src/models/h3/pack.cpp
-@@ -532,7 +532,8 @@ h3_inputs inputs_with_keyframe_canvas(const h3_inputs& inputs, const Encoded& e)
+@@ -1,11 +1,14 @@
+ #include "models/h3/pack.h"
+ 
++#include "core/safetensors.h"
+ #include "engine/inpaint.h"
+ #include "models/h3/layout.h"
+ 
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <cstdint>
++#include <format>
+ #include <numbers>
+ #include <span>
+ #include <stdexcept>
+@@ -532,7 +535,8 @@ h3_inputs inputs_with_keyframe_canvas(const h3_inputs& inputs, const Encoded& e)
  }
  
  void init_request_noise(model::Request& r, const Encoded& e, const Geometry& g, AudioMode eff_audio,
@@ -1119,7 +1140,7 @@ index 175b883..79e7cd1 100644
    const std::uint64_t seed = inputs.seed;
    r.text = e.prompt.states;
    r.visual_aug = settings.visual_aug, r.audio_aug = settings.audio_aug;
-@@ -546,6 +547,20 @@ void init_request_noise(model::Request& r, const Encoded& e, const Geometry& g,
+@@ -546,6 +550,20 @@ void init_request_noise(model::Request& r, const Encoded& e, const Geometry& g,
    if (!e.canvas.empty()) {
      r.clean_video = e.canvas.latent;
      if (!e.canvas.mask.empty()) r.mask_video = e.canvas.mask;
@@ -1140,7 +1161,7 @@ index 175b883..79e7cd1 100644
    } else {
      r.clean_video.assign(video_floats, 0.f);
    }
-@@ -582,8 +597,11 @@ void init_request_noise(model::Request& r, const Encoded& e, const Geometry& g,
+@@ -582,8 +600,11 @@ void init_request_noise(model::Request& r, const Encoded& e, const Geometry& g,
  }
  
  model::Request pack(const Encoded& e, const h3_inputs& inputs, const PackSettings& settings) {
@@ -1154,7 +1175,7 @@ index 175b883..79e7cd1 100644
    check_pieces(e, g, settings.audio_mode);
    check_knots(settings.knots, "pack");
  
-@@ -653,7 +671,7 @@ model::Request pack(const Encoded& e, const h3_inputs& inputs, const PackSetting
+@@ -653,7 +674,7 @@ model::Request pack(const Encoded& e, const h3_inputs& inputs, const PackSetting
      r.keyframe_until = settings.keyframe_until;
      r.cond_video_no_kf_rows = r.layout.rows - r.layout_no_kf.rows;
    }
@@ -1163,7 +1184,7 @@ index 175b883..79e7cd1 100644
    return r;
  }
  
-@@ -1008,7 +1026,7 @@ WindowPackContext pack_windows(const Encoded& e, const h3_inputs& inputs, const
+@@ -1008,7 +1029,7 @@ WindowPackContext pack_windows(const Encoded& e, const h3_inputs& inputs, const
      ctx.windows.push_back(std::move(pw));
    }
  
@@ -1172,7 +1193,7 @@ index 175b883..79e7cd1 100644
    return ctx;
  }
  
-@@ -1049,6 +1067,81 @@ layout::Layout build_uncond_layout(const layout::Layout& cond_layout, const Prom
+@@ -1049,6 +1070,103 @@ layout::Layout build_uncond_layout(const layout::Layout& cond_layout, const Prom
    return layout::regroup(segments, positions, prompt_neg.tags);
  }
  
@@ -1251,22 +1272,47 @@ index 175b883..79e7cd1 100644
 +  return out;
 +}
 +
++void write_latent(const std::filesystem::path& file, std::span<const float> latent, int t, int h, int w) {
++  const std::size_t count = std::size_t(model::latent_channels) * std::size_t(t) * std::size_t(h) * std::size_t(w);
++  if (t <= 0 || h <= 0 || w <= 0 || latent.size() != count)
++    fail("write_latent: the latent is not [24, t, h, w]");
++  const TensorView view{Dtype::f32, {model::latent_channels, t, h, w},
++                        reinterpret_cast<const std::byte*>(latent.data()), count * sizeof(float)};
++  const std::pair<std::string, TensorView> tensors[] = {{"latent", view}};
++  write_safetensors(file, tensors);
++}
++
++std::string canvas_shape_error(const std::vector<std::int64_t>& shape, int t, int h, int w) {
++  if (shape == std::vector<std::int64_t>({model::latent_channels, t, h, w})) return {};
++  if (shape.size() != 4 || shape[0] != model::latent_channels || shape[2] <= 0 || shape[3] <= 0)
++    return "is not a [24, t, h, w] latent for this clip";
++  if (shape[1] != t)
++    return std::format("has {} temporal rows but this clip has {}; it was built for another frame count",
++                       shape[1], t);
++  return std::format("is {}x{} but this render's first pass samples {}x{}; a latent cannot be resized. "
++                     "Save the previous shot's first-pass latent and chain from that",
++                     shape[3] * 16, shape[2] * 16, w * 16, h * 16);
++}
++
  std::vector<float> piflow_sigmas(int steps, float shift_video, float max_raw_t,
                                   float final_step_size_scale, float min_raw_t) {
    if (steps < 1) fail("piflow_sigmas: steps must be at least 1");
 diff --git a/native/src/models/h3/pack.h b/native/src/models/h3/pack.h
-index a523336..9360084 100644
+index a523336..a14da93 100644
 --- a/native/src/models/h3/pack.h
 +++ b/native/src/models/h3/pack.h
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,10 @@
  #include "models/h3/dit_sampler.h"
  
  #include <cstddef>
++#include <cstdint>
++#include <filesystem>
 +#include <span>
++#include <string>
  #include <vector>
  
  namespace h3::engine {
-@@ -81,4 +82,12 @@ WindowPackContext pack_windows(const Encoded& encoded, const h3_inputs& inputs,
+@@ -81,4 +85,19 @@ WindowPackContext pack_windows(const Encoded& encoded, const h3_inputs& inputs,
  
  layout::Layout build_uncond_layout(const layout::Layout& cond_layout, const Prompt& prompt_neg);
  
@@ -1278,9 +1324,16 @@ index a523336..9360084 100644
 +// ComfyUI's comfy.utils.bislerp on a [latent_channels, t, h, w] latent.
 +std::vector<float> upscale_bislerp(std::span<const float> latent, int t, int h, int w, int out_h, int out_w);
 +
++// Writes `latent` [latent_channels, t, h, w] as the "latent" tensor of a safetensors file.
++void write_latent(const std::filesystem::path& file, std::span<const float> latent, int t, int h, int w);
++
++// Empty when `shape` is [latent_channels, t, h, w]; otherwise why a --canvas-latent of that shape cannot
++// be pinned on the grid this render's first pass samples.
++std::string canvas_shape_error(const std::vector<std::int64_t>& shape, int t, int h, int w);
++
  }
 diff --git a/native/src/models/h3/pipeline.cpp b/native/src/models/h3/pipeline.cpp
-index 205a42e..7858c8a 100644
+index 205a42e..76331c3 100644
 --- a/native/src/models/h3/pipeline.cpp
 +++ b/native/src/models/h3/pipeline.cpp
 @@ -7,6 +7,7 @@
@@ -1518,7 +1571,7 @@ index 205a42e..7858c8a 100644
    }
  
    void write_banner(double ready_s) const {
-@@ -943,13 +983,55 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -943,13 +983,46 @@ class H3Pipeline final : public engine::Pipeline {
    }
  
    void prepare_canvas_inputs(RenderState& s) const {
@@ -1544,38 +1597,29 @@ index 205a42e..7858c8a 100644
 +      const int h = full_h / 16, w = full_w / 16;
 +      const std::size_t count = std::size_t(vae::k_latent_channels) * std::size_t(t) * std::size_t(h) * std::size_t(w);
 +      Safetensors file(options_.canvas_latent);
-+      // A chain's saved latent may sit on another grid: the 2K output of an upscaling render. Only
-+      // while upscaling is it resampled to the pass-1 grid, with the bislerp pass 2 goes up with.
-+      const TensorView* saved = file.has("latent") ? &file.at("latent") : nullptr;
-+      const bool other_grid = s.refining && saved && saved->shape.size() == 4 &&
-+                              saved->shape[0] == vae::k_latent_channels && saved->shape[1] == t &&
-+                              saved->shape[2] > 0 && saved->shape[3] > 0 && (saved->shape[2] != h || saved->shape[3] != w);
-+      if (!other_grid) (void)expect_float(file, "latent", {vae::k_latent_channels, t, h, w});
-+      s.canvas_latent.resize(count);
-+      std::string fitted;
-+      if (!other_grid) {
-+        read_into(file, "latent", s.canvas_latent.data(), count);
-+      } else {
-+        std::vector<float> larger(std::size_t(vae::k_latent_channels) * std::size_t(t) * std::size_t(saved->shape[2]) *
-+                                  std::size_t(saved->shape[3]));
-+        read_into(file, "latent", larger.data(), larger.size());
-+        s.canvas_latent = engine::upscale_bislerp(larger, t, int(saved->shape[2]), int(saved->shape[3]), h, w);
-+        fitted = std::format(" canvas {}x{}->{}x{}", int(saved->shape[3]), int(saved->shape[2]), w, h);
++      // A chain's canvas is the latent the previous render's first pass sampled (pass1-latent-out). A
++      // latent cannot be resized, so one on another grid is refused rather than fitted.
++      if (file.has("latent")) {
++        const std::string problem = engine::canvas_shape_error(file.at("latent").shape, t, h, w);
++        if (!problem.empty()) throw std::runtime_error("inpaint: --canvas-latent " + problem);
 +      }
++      (void)expect_float(file, "latent", {vae::k_latent_channels, t, h, w});
++      s.canvas_latent.resize(count);
++      read_into(file, "latent", s.canvas_latent.data(), count);
 +      s.has_canvas = true;
 +      s.has_canvas_latent = true;
 +      s.canvas_frames = full_frames, s.canvas_w = full_w, s.canvas_h = full_h;
 +      if (!options_.mask.empty())
 +        s.canvas_orig_mask = engine::inpaint::load_mask(options_.mask, full_frames, full_h, full_w);
-+      log("inpaint", std::format("mode=canvas-latent size={}x{} frames={} mask={} strength={:.2f}{} (VAE encode skipped)",
++      log("inpaint", std::format("mode=canvas-latent size={}x{} frames={} mask={} strength={:.2f} (VAE encode skipped)",
 +                                 full_w, full_h, full_frames, s.canvas_orig_mask.empty() ? "none" : "yes",
-+                                 s.eff_pack.canvas_strength, fitted));
++                                 s.eff_pack.canvas_strength));
 +      return;
 +    }
      const int max_frames = s.eff.frames > 0 ? engine::round_up_frames(s.eff.frames) : 0;
      const engine::inpaint::CanvasMedia cm = engine::inpaint::load_canvas(options_.canvas, max_frames);
      int full_frames = 1;
-@@ -1031,7 +1113,7 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1031,7 +1104,7 @@ class H3Pipeline final : public engine::Pipeline {
      s.sound_ms = encoded.sound_ms, s.keyframe_ms = encoded.keyframe_ms;
      cond.cached_encoded = &encoded.encoded;
  
@@ -1584,7 +1628,7 @@ index 205a42e..7858c8a 100644
        const auto neg_t0 = Clock::now();
        cond.cfg_encoded = encoded.encoded;
        cond.cfg_encoded->prompt_neg = encode_extra_prompt(s, codecs, cond, s.eff.prompt_neg ? s.eff.prompt_neg : "", stream);
-@@ -1077,9 +1159,31 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1077,9 +1150,31 @@ class H3Pipeline final : public engine::Pipeline {
    void encode_canvas_stage(RenderState& s, engine::Codecs& codecs, cudaStream_t stream, engine::RenderResult& out) {
      if (!s.has_canvas) return;
      const auto c0 = Clock::now();
@@ -1617,7 +1661,7 @@ index 205a42e..7858c8a 100644
      const std::size_t need = codecs.canvas_encode_scratch_bytes(s.geometry.frames, s.geometry.height, s.geometry.width);
      ensure_vram(stream, need, std::size_t(512) << 20);
      s.encoded_canvas.latent =
-@@ -1110,11 +1214,14 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1110,11 +1205,14 @@ class H3Pipeline final : public engine::Pipeline {
      if (!s.wplan.is_windowed()) {
        model::Options pack_opts = options_;
        pack_opts.pack = s.eff_pack;
@@ -1634,7 +1678,7 @@ index 205a42e..7858c8a 100644
        s.request.dwd_adapter = options_.dwd_adapter;
        out.pack_ms = since_ms(mark);
        return;
-@@ -1233,6 +1340,8 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1233,6 +1331,8 @@ class H3Pipeline final : public engine::Pipeline {
      s.wplan = engine::plan_windows(s.geometry.video_t, s.geometry.audio_t, s.geometry.total_ref_audio_t(),
                                     options_.window_frames, options_.window_overlap, win_budget, s.geometry.height / 16,
                                     s.geometry.width / 16, ref_video_tokens);
@@ -1643,7 +1687,7 @@ index 205a42e..7858c8a 100644
      if (s.wplan.is_windowed() && !options_.dwd_adapter.empty())
        throw std::runtime_error("sampler: render_windowed does not support --dwd-adapter; disable --dwd-adapter or increase --window-frames");
  
-@@ -1247,41 +1356,14 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1247,41 +1347,14 @@ class H3Pipeline final : public engine::Pipeline {
                              text_encoder::is_nvfp4_precision(options_.text_precision);
      const std::size_t enc_host_need_bytes = text_is_w4 ? (std::size_t(16) << 30) : (std::size_t(3) << 30);
      if (host_ram_tight_for(enc_host_need_bytes)) release_dit_host_pins(stream);
@@ -1687,7 +1731,7 @@ index 205a42e..7858c8a 100644
      ScopeGuard detach_progress{[&] { model_.progress = nullptr; }};
      std::unique_ptr<model::hessian::Capture> hessian_cap;
      if (!options_.capture_hessians.empty()) {
-@@ -1320,7 +1402,7 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1320,7 +1393,7 @@ class H3Pipeline final : public engine::Pipeline {
      out.restore_ms = since_ms(mark);
      const auto& base_sigmas = s.wplan.is_windowed() ? s.wpacked.base_request.sigmas : s.request.sigmas;
      const int base_steps = std::max(1, int(base_sigmas.size()) - 1);
@@ -1696,7 +1740,7 @@ index 205a42e..7858c8a 100644
                      s.wplan.is_windowed() ? int(s.ctx_windows.size()) * base_steps : base_steps);
      mark = Clock::now();
      model::Result dit_res =
-@@ -1361,7 +1443,12 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1361,7 +1434,12 @@ class H3Pipeline final : public engine::Pipeline {
        perf::Range nvtx_vae("vae_decode");
        decoded = codecs.decode(dit_res, s.request, s.eff, s.geometry, model_.arena, stream, s.eff_pack.audio_mode);
      }
@@ -1710,7 +1754,7 @@ index 205a42e..7858c8a 100644
        if (s.crop_plan.active) {
          decoded.frames = engine::inpaint::paste_back_crop(s.canvas_orig_rgb.data(), decoded.frames.data(),
                                                            s.canvas_orig_mask, s.canvas_frames, s.crop_plan,
-@@ -1390,9 +1477,142 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1390,9 +1468,149 @@ class H3Pipeline final : public engine::Pipeline {
      return decoded;
    }
  
@@ -1795,12 +1839,19 @@ index 205a42e..7858c8a 100644
 +    }
 +    const double lora_ms = since_ms(mark);
 +
++    // Pass 1's latent is what the next clip in a chain pins: it sits on the grid pass 1 samples.
++    if (!options_.pass1_latent_out.empty())
++      engine::write_latent(options_.pass1_latent_out, first.video, video_t, video_h, video_w);
++
 +    // A cache refresh at the new size would reload the text encoder, so pass 2 packs pass 1's conditioning.
 +    engine::Encoded encoded = std::move(*s.packed);
 +    encoded.canvas.latent = engine::upscale_bislerp(first.video, video_t, video_h, video_w, out_h, out_w);
 +    encoded.canvas.t = video_t, encoded.canvas.h = out_h, encoded.canvas.w = out_w;
 +    // A motion-context chain keeps its pins: the pixel mask is reduced again on the 2K grid, so the
-+    // refine leaves the pinned head as pass 1 made it instead of re-imagining it.
++    // refine leaves the pinned head as pass 1 made it instead of re-imagining it. The pinned rows are
++    // the raw enlargement of the 768P ones and decode with contour lines, which is why the carried
++    // head is trimmed off the delivered clip. Refining it instead was measured worse: two steps from
++    // denoise 0.5 re-draw the pose, the generated frames follow the new one, and the join loosens.
 +    if (s.has_canvas && !options_.mask.empty()) {
 +      std::vector<int> starts;
 +      const engine::inpaint::MaskGrid grid = engine::h3_mask_grid(s.geometry.frames, starts);
@@ -1855,7 +1906,7 @@ index 205a42e..7858c8a 100644
    engine::Cache cache_;
    const engine::GazeSet* active_gazes_ = nullptr;
    const engine::KeyframeInputs* active_keyframes_ = nullptr;
-@@ -1425,7 +1645,8 @@ void h3_quantize(const engine::Options& common, const fs::path& out_path, cudaSt
+@@ -1425,7 +1643,8 @@ void h3_quantize(const engine::Options& common, const fs::path& out_path, cudaSt
                                 lf.path.filename().string());
      }
    }
@@ -2041,13 +2092,84 @@ index a094633..168c48b 100644
  #include <fstream>
  #include <map>
 diff --git a/native/tests/cpu/engine_inpaint.cpp b/native/tests/cpu/engine_inpaint.cpp
-index 69c608c..56741a1 100644
+index 69c608c..38987ae 100644
 --- a/native/tests/cpu/engine_inpaint.cpp
 +++ b/native/tests/cpu/engine_inpaint.cpp
-@@ -296,5 +296,47 @@ int main() {
+@@ -1,4 +1,5 @@
+ #include "check.h"
++#include "core/safetensors.h"
+ #include "engine/inpaint.h"
+ #include "models/h3/dit.h"
+ #include "models/h3/dit_sampler.h"
+@@ -9,6 +10,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
++#include <filesystem>
+ #include <string>
+ #include <vector>
+ 
+@@ -39,9 +41,11 @@ void test_mask_spec_and_options() {
+                  "negative grow throws");
+ 
+   const std::vector<std::string_view> pairs = {
+-      "canvas=src.png", "mask=mask.png:invert:grow=6:feather=10", "denoise=0.5", "diff-diffusion=on", "facefix=on"};
++      "canvas=src.png", "mask=mask.png:invert:grow=6:feather=10", "denoise=0.5", "diff-diffusion=on", "facefix=on",
++      "pass1-latent-out=/tmp/pass1.safetensors"};
+   const model::Options opts = model::parse(pairs);
+   check::require(opts.canvas == "src.png", "options parses canvas");
++  check::require(opts.pass1_latent_out == "/tmp/pass1.safetensors", "options parses pass1-latent-out");
+   check::require(opts.mask.path == "mask.png" && opts.mask.invert && opts.mask.grow_px == 6 && opts.mask.feather_px == 10,
+                  "options parses mask modifiers");
+   check::require(std::abs(opts.pack.denoise - 0.5f) < 1e-6f, "options parses denoise");
+@@ -289,6 +293,41 @@ void test_pack_and_modulation_invariants() {
+ 
+ }
+ 
++void test_pass1_latent_file_and_canvas_grid() {
++  // A chain pins the latent the previous render's FIRST pass sampled. The engine writes it on request, and
++  // refuses a canvas on another grid: a latent cannot be resized.
++  constexpr int t = 3, h = 2, w = 3;
++  std::vector<float> small(std::size_t(model::latent_channels) * t * h * w);
++  for (std::size_t i = 0; i < small.size(); ++i) small[i] = float(int(i * 7919 % 97) - 48) / 8.f;
++  const std::filesystem::path file = "test_pass1_latent.safetensors";
++  write_latent(file, small, t, h, w);
++  const Safetensors written(file);
++  const TensorView& view = written.at("latent");
++  check::require(view.dtype == Dtype::f32, "write_latent writes float32");
++  check::require(view.shape == std::vector<std::int64_t>({model::latent_channels, t, h, w}),
++                 "write_latent writes a [24, t, h, w] tensor");
++  check::require(std::equal(small.begin(), small.end(), reinterpret_cast<const float*>(view.data)),
++                 "write_latent writes the values unchanged");
++  const float three[3] = {1.f, 2.f, 3.f};
++  check::require(!check::error_of([&] { write_latent(file, three, t, h, w); }).empty(),
++                 "write_latent refuses a buffer that is not [24, t, h, w]");
++  std::filesystem::remove(file);
++
++  check::require(canvas_shape_error({model::latent_channels, t, h, w}, t, h, w).empty(),
++                 "a canvas on the grid pass 1 samples is accepted");
++  const std::string elsewhere = canvas_shape_error({model::latent_channels, t, 4 * h, 4 * w}, t, h, w);
++  check::require(elsewhere.find("192x128") != std::string::npos && elsewhere.find("48x32") != std::string::npos &&
++                     elsewhere.find("cannot be resized") != std::string::npos,
++                 "a canvas on another grid names both sizes and says a latent cannot be resized");
++  check::require(!canvas_shape_error({model::latent_channels - 1, t, h, w}, t, h, w).empty() &&
++                     !canvas_shape_error({model::latent_channels, t, h}, t, h, w).empty(),
++                 "a canvas with other channels or ranks is refused as well");
++  const std::string other_length = canvas_shape_error({model::latent_channels, t + 1, h, w}, t, h, w);
++  check::require(other_length.find("has 4 temporal rows but this clip has 3") != std::string::npos &&
++                     other_length.find("frame count") != std::string::npos,
++                 "a canvas built for another frame count says both row counts and names the cause");
++}
++
+ int main() {
+   return check::run("engine_inpaint", [] {
+     test_mask_spec_and_options();
+@@ -296,5 +335,40 @@ int main() {
      test_denoise_sigmas();
      test_facefix_crop_and_compositing();
      test_pack_and_modulation_invariants();
++    test_pass1_latent_file_and_canvas_grid();
++    std::printf("pass-1 latent file and canvas grid check ok\n");
 +    {
 +      // bislerp on a [24, t, h, w] latent: the same size is the identity, a 2x upscale keeps the corner
 +      // pixels (the source coordinate clamps at both ends of the axis) and a constant latent stays
@@ -2076,19 +2198,10 @@ index 69c608c..56741a1 100644
 +        for (std::size_t p = std::size_t(c) * 15; p < std::size_t(c + 1) * 15 && constant; ++p)
 +          constant = flat_up[p] == 0.25f * float(c) - 3.f;
 +      check::require(constant, "bislerp of a constant latent is that constant");
-+      // Downscaling, as when a chain's 2K latent is fitted to the 768P grid: each output pixel averages
-+      // two source pixels of the same half, so a left/right split survives (4x4 -> 2x2).
-+      std::vector<float> halves(std::size_t(24) * 4 * 4), want(std::size_t(24) * 4);
-+      for (int c = 0; c < 24; ++c) {
-+        const float left = 0.5f * float(c) - 3.f, right = 2.f - 0.25f * float(c);
-+        for (std::size_t i = std::size_t(c) * 16; i < std::size_t(c + 1) * 16; ++i) halves[i] = (i % 4 < 2) ? left : right;
-+        for (std::size_t i = std::size_t(c) * 4; i < std::size_t(c + 1) * 4; i += 2) want[i] = left, want[i + 1] = right;
-+      }
-+      check::require(engine::upscale_bislerp(halves, 1, 4, 4, 2, 2) == want, "bislerp downscales and keeps each half's vector");
 +      check::require(check::error_of([&] { (void)engine::upscale_bislerp(latent, 1, 2, 2, 0, 4); })
 +                         .find("upscale_bislerp") != std::string::npos,
 +                     "bislerp rejects a non-positive output size");
-+      std::printf("bislerp: identity, corners, constant, downscale, bad size ok\n");
++      std::printf("bislerp: identity, corners, constant, bad size ok\n");
 +    }
    });
  }

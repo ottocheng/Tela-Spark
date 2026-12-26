@@ -63,14 +63,14 @@ def _safetensors_store(store):
         yield store
 
 
-def _run_canvas(root, prev, frames, tail_frames, geiru_drop=False, target=None):
+def _run_canvas(root, prev, frames, tail_frames, geiru_drop=False):
     output, input_dir, _temp = root
     prev_path = (input_dir / "prev.safetensors").resolve()
     prev_path.write_bytes(b"safetensors")
     store = {str(prev_path): {"latent": prev}}
     with _safetensors_store(store):
         out = motion_context_node.TelaMotionContextCanvasLatent.execute(
-            str(prev_path), frames, tail_frames, True, geiru_drop, target)
+            str(prev_path), frames, tail_frames, True, geiru_drop)
     saved_path = pathlib.Path(out.args[0]).resolve()
     return str(saved_path), store[str(saved_path)]["latent"]
 
@@ -145,7 +145,9 @@ class MotionContextArithmeticTest(unittest.TestCase):
                         for row in range(7, new_rows):
                             self.assertEqual(torch.count_nonzero(canvas[:, row]).item(), 0)
 
-    def test_canvas_latent_fits_a_2k_saved_latent_to_the_target_768p_grid(self):
+    def test_canvas_keeps_a_saved_latent_on_its_own_grid(self):
+        # A latent cannot be resized, so the canvas is written on the grid of the latent it was cut from and
+        # the engine refuses it if that is not the grid pass 1 samples. It is never fitted.
         # H3 rows: T = (frames - 5) // 17 * 5 + 2, so 73 frames -> 22 rows and 39 frames -> 12 rows.
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
@@ -153,22 +155,12 @@ class MotionContextArithmeticTest(unittest.TestCase):
                 prev = torch.zeros((24, 22, 68, 120), dtype=torch.float32)
                 for row in range(22):
                     prev[:, row] = row + 1
-                target = {"samples": torch.zeros((1, 24, 12, 48, 84), dtype=torch.float32)}
-
-                def fake_bislerp(samples, width, height):
-                    return torch.nn.functional.interpolate(
-                        samples, size=(height, width), mode="bilinear", align_corners=False)
-
-                with patch("comfy.utils.bislerp", side_effect=fake_bislerp, create=True) as bislerp:
-                    _path, canvas = _run_canvas(dirs, prev, 39, 22, target=target)
-                self.assertEqual(tuple(canvas.shape), (24, 12, 48, 84))
-                bislerp.assert_called_once()
-                call_args = bislerp.call_args.args
-                self.assertEqual(tuple(call_args[0].shape), (7, 24, 68, 120))
-                self.assertEqual(call_args[1:], (84, 48))
-                fitted = fake_bislerp(prev[:, 15:22].permute(1, 0, 2, 3), 84, 48).permute(1, 0, 2, 3)
+                with patch("comfy.utils.bislerp", create=True) as bislerp:
+                    _path, canvas = _run_canvas(dirs, prev, 39, 22)
+                self.assertEqual(tuple(canvas.shape), (24, 12, 68, 120))
+                bislerp.assert_not_called()
                 for slot in range(7):
-                    torch.testing.assert_close(canvas[:, slot], fitted[:, slot])
+                    torch.testing.assert_close(canvas[:, slot], prev[:, 15 + slot])
                 for row in range(7, 12):
                     self.assertEqual(torch.count_nonzero(canvas[:, row]).item(), 0)
 
@@ -179,13 +171,78 @@ class MotionContextArithmeticTest(unittest.TestCase):
                 prev = torch.zeros((24, 12, 48, 84), dtype=torch.float32)
                 for row in range(12):
                     prev[:, row] = row + 1
-                target = {"samples": torch.zeros((1, 24, 12, 48, 84), dtype=torch.float32)}
                 with patch("comfy.utils.bislerp", create=True) as bislerp:
-                    _path, canvas = _run_canvas(dirs, prev, 39, 22, target=target)
+                    _path, canvas = _run_canvas(dirs, prev, 39, 22)
                 self.assertEqual(tuple(canvas.shape), (24, 12, 48, 84))
                 bislerp.assert_not_called()
                 for slot in range(7):
                     torch.testing.assert_close(canvas[:, slot], prev[:, 5 + slot])
+
+    def test_canvas_node_takes_no_target_and_lets_the_tail_be_zero(self):
+        canvas = motion_context_node.TelaMotionContextCanvasLatent.define_schema()
+        self.assertEqual([port["id"] for port in canvas.inputs],
+                         ["latent_path", "frames", "tail_frames", "enabled", "geiru_drop"])
+        self.assertEqual(next(port for port in canvas.inputs if port["id"] == "tail_frames")["min"], 0)
+        mask = motion_context_node.TelaMotionContextMask.define_schema()
+        self.assertEqual(next(port for port in mask.inputs if port["id"] == "pin_frames")["min"], 0)
+
+    def test_zero_carried_frames_is_a_cut_and_writes_nothing(self):
+        # Carried frames are not a suggestion: pinned in front of a prompt that opens on a new shot, the
+        # model merges the two and the shot plays almost a second late. Zero carries nothing, so the shot
+        # renders on its own timeline exactly as it does with the node switched off.
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            with _comfy_dirs(root) as dirs:
+                _output, input_dir, _temp = dirs
+                prev_path = (input_dir / "prev.safetensors").resolve()
+                prev_path.write_bytes(b"safetensors")
+                store = {str(prev_path): {"latent": torch.zeros((24, 12, 2, 2), dtype=torch.float32)}}
+                with _safetensors_store(store), patch.object(motion_context_node, "_write_mp4") as mp4:
+                    canvas = motion_context_node.TelaMotionContextCanvasLatent.execute(str(prev_path), 39, 0, True, False)
+                    mask = motion_context_node.TelaMotionContextMask.execute(39, 0, True)
+                self.assertEqual(canvas.args[0], "")
+                self.assertEqual(mask.args[0], "")
+                self.assertEqual(len(store), 1, "no canvas file was written")
+                mp4.assert_not_called()
+
+    def test_canvas_without_a_previous_clip_hands_back_no_canvas(self):
+        # The first clip of a chain, or a path whose run has not happened yet: there is nothing to carry. The
+        # node says so with an empty path, and the sampler starts from the empty latent as in the plain
+        # workflow. A path outside ComfyUI's folders is still refused.
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            with _comfy_dirs(root) as dirs:
+                _output, input_dir, temp = dirs
+                for raw in ("", "   ", str(input_dir / "not-rendered-yet.safetensors")):
+                    with self.subTest(latent_path=raw):
+                        out = motion_context_node.TelaMotionContextCanvasLatent.execute(raw, 39, 22, True, False)
+                        self.assertEqual(out.args[0], "")
+                self.assertEqual(list(pathlib.Path(temp).rglob("*.safetensors")), [], "no canvas was written")
+                with self.assertRaises(ValueError):
+                    motion_context_node.TelaMotionContextCanvasLatent.execute("/etc/passwd", 39, 22, True, False)
+
+    def test_mask_and_trim_follow_the_canvas_node(self):
+        # Wired from the Canvas node's output, they do nothing when it found no canvas, so the first clip of
+        # a chain, a missing latent and a switched-off node all fall back to a plain render: nothing pinned,
+        # nothing trimmed.
+        for node in (motion_context_node.TelaMotionContextMask, motion_context_node.TelaMotionContextTrim):
+            follow = next(port for port in node.define_schema().inputs if port["id"] == "canvas_latent_path")
+            self.assertTrue(follow["optional"], node.__name__)
+            self.assertEqual(follow["type"], "String", node.__name__)
+        with patch.object(motion_context_node, "_write_mp4") as mp4:
+            self.assertEqual(motion_context_node.TelaMotionContextMask.execute(39, 22, True, "").args[0], "")
+            mp4.assert_not_called()
+            for wired in ("/temp/canvas.safetensors", None):
+                self.assertTrue(motion_context_node.TelaMotionContextMask.execute(39, 22, True, wired).args[0])
+            self.assertEqual(mp4.call_count, 2, "a canvas present, or the input not wired, pins as before")
+        images = torch.arange(39 * 2 * 2 * 3, dtype=torch.float32).reshape(39, 2, 2, 3)
+        audio = {"waveform": torch.zeros((1, 1, 52000)), "sample_rate": 32000}
+        for wired in ("/temp/canvas.safetensors", None):
+            kept, _trimmed = motion_context_node.TelaMotionContextTrim.execute(images, 22, audio, True, wired).args
+            self.assertEqual(kept.shape[0], 17, wired)
+        kept, trimmed = motion_context_node.TelaMotionContextTrim.execute(images, 22, audio, True, "").args
+        torch.testing.assert_close(kept, images)
+        self.assertIs(trimmed, audio)
 
     def test_canvas_latent_rejects_a_latent_that_is_not_24_channels(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -250,6 +307,34 @@ class MotionContextArithmeticTest(unittest.TestCase):
                 self.assertTrue(pathlib.Path(first_mask).is_file())
                 self.assertTrue(pathlib.Path(second_mask).is_file())
                 self.assertEqual([len(frames) for _p, frames in written], [39, 39])
+
+
+class SaveClipLatentTest(unittest.TestCase):
+    """The next clip pins what this node writes, so it has to be the latent the FIRST pass sampled: that
+    one sits on the grid pass 1 samples again, and a latent cannot be resized."""
+
+    def _save(self, latent):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            store = {}
+            with _comfy_dirs(root) as (output, _input, _temp), _safetensors_store(store), \
+                 patch.object(folder_paths, "get_save_image_path", create=True,
+                              return_value=(str(output), "latent", 1, "", "latent")):
+                path = motion_context_node.TelaMotionContextSaveLatent.execute(latent, "mc/latent").args[0]
+            return store[str(pathlib.Path(path).resolve())]["latent"]
+
+    def test_writes_the_first_pass_latent_when_the_sampler_produced_one(self):
+        first = torch.zeros((1, 24, 12, 48, 84))
+        final = torch.ones((1, 24, 12, 68, 120))
+        saved = self._save({"samples": final, "pass1_samples": first})
+        self.assertEqual(tuple(saved.shape), (24, 12, 48, 84))
+        self.assertEqual(torch.count_nonzero(saved).item(), 0)
+
+    def test_writes_the_samples_of_a_single_pass_render(self):
+        samples = torch.ones((1, 24, 12, 48, 84))
+        saved = self._save({"samples": samples})
+        torch.testing.assert_close(saved, samples[0])
+        self.assertEqual(saved.dtype, torch.float32)
 
 
 if __name__ == "__main__":

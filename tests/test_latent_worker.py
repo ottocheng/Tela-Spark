@@ -90,6 +90,87 @@ class TelaLatentTest(unittest.TestCase):
         self.assertEqual([o for o in options if not o.startswith("upscaling-lora")],
                          [o for o in inherited if not o.startswith("upscaling-lora")])
 
+    def test_two_pass_job_asks_the_engine_for_the_first_pass_latent(self):
+        # Pass 1's latent is the one the next clip in a chain pins: it sits on the grid pass 1 samples, and a
+        # latent cannot be resized. The job names the file; the engine writes it there.
+        job = dict(checkpoint="E:/h3.safetensors", text_encoder="E:/encoder.safetensors",
+                   video_vae="F:/video.safetensors", audio_vae="F:/audio.safetensors",
+                   tokenizer="F:/assets/tokenizer", vram_budget="12gb", sampler="euler", knots="1,0", loras=[],
+                   upscaling=dict(width=1920, height=1088, knots="0.92307692,0.8,0", cfg=1.0, shift=12.0,
+                                  loras=None),
+                   pass1_latent_out="D:/tela/pass1.safetensors")
+        self.assertIn("pass1-latent-out=D:/tela/pass1.safetensors", latent_worker.generation_options(job))
+        self.assertFalse([o for o in latent_worker.generation_options(dict(job, upscaling=None))
+                          if o.startswith("pass1-")], "a one-pass job has no first pass to save")
+        self.assertFalse([o for o in latent_worker.generation_options(dict(job, pass1_latent_out=None))
+                          if o.startswith("pass1-")], "no file named, nothing requested")
+
+    def test_render_returns_the_first_pass_latent_the_engine_wrote(self):
+        import ctypes as c
+        import json
+        import struct
+        import types
+        from unittest.mock import patch
+
+        import numpy as np
+
+        frames = 39
+        rows = ((frames - 5) // 17) * 5 + 2
+        final = np.zeros((24, rows, 16, 24), dtype=np.float32)
+        first = np.full((24, rows, 8, 12), 5, dtype=np.float32)
+
+        def write_latent(path, array):
+            header = json.dumps({"latent": {"dtype": "F32", "shape": list(array.shape),
+                                            "data_offsets": [0, 4 * array.size]}})
+            header += " " * (-len(header) % 8)
+            path.write_bytes(struct.pack("<Q", len(header)) + header.encode("utf-8") + array.tobytes())
+
+        for engine_wrote_it in (True, False):
+            with self.subTest(engine_wrote_it=engine_wrote_it), tempfile.TemporaryDirectory() as directory:
+                library = types.SimpleNamespace()
+                library.h3_abi_version = lambda: 5
+                library.h3_picture_bytes = lambda: c.sizeof(latent_worker.Picture)
+                library.h3_inputs_bytes = lambda: c.sizeof(latent_worker.InputsAbi5)
+                library.h3_outputs_bytes = lambda: c.sizeof(latent_worker.Outputs)
+                library.h3_open = lambda _options, _count: 1
+                library.h3_error = lambda _engine: b""
+                library.h3_close = lambda _engine: None
+                library.h3_set_progress = lambda _engine, _callback, _context: None
+                pass1_path = pathlib.Path(directory) / "pass1.safetensors"
+
+                def h3_render(_engine, _inputs, outputs):
+                    result = outputs._obj
+                    result.width, result.height, result.frame_count = 384, 256, frames
+                    result.latent = final.ctypes.data_as(latent_worker.PCM)
+                    result.latent_floats = final.size
+                    result.frames = c.cast(c.c_void_p(1), latent_worker.RGB)
+                    result.audio = None
+                    result.audio_samples = 0
+                    if engine_wrote_it:
+                        write_latent(pass1_path, first)
+                    return 0
+
+                library.h3_render = h3_render
+                job = dict(
+                    library=str(pathlib.Path(directory) / "libh3.so"), tokenizer="tokenizer",
+                    checkpoint="ckpt", text_encoder="encoder", video_vae="video", audio_vae="audio",
+                    vram_budget="auto", sampler="euler", knots="1,0", loras=[],
+                    prompt="prompt", width=192, height=128, frames=frames, seed=1,
+                    references=[], audio_mode="none", preview=False,
+                    upscaling=dict(width=384, height=256, knots="0.9,0", cfg=1.0, shift=12.0, loras=None),
+                    pass1_latent_out=str(pass1_path),
+                )
+                output = pathlib.Path(directory) / "result.npz"
+                with patch.object(latent_worker.c, "CDLL", return_value=library):
+                    if not engine_wrote_it:
+                        with self.assertRaisesRegex(RuntimeError, "first-pass latent"):
+                            latent_worker.render(job, str(output))
+                        continue
+                    latent_worker.render(job, str(output))
+                with np.load(output, allow_pickle=False) as data:
+                    self.assertEqual(tuple(data["latent_pass1"].shape), (24, rows, 8, 12))
+                    self.assertEqual(int(data["latent_pass1"][0, 0, 0, 0]), 5)
+
     def test_progress_numbers_the_pass_for_the_comfy_log(self):
         # The engine emits SAMPLE_START once per pass; the second one begins the upscaling pass.
         progress = latent_worker.RenderProgress(4, pathlib.Path("no-such.log"))
