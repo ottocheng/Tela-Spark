@@ -18,7 +18,9 @@ if str(ROOT / "tests") not in sys.path:
 from _comfy_stubs import load_plugin_module
 
 motion_context_node = load_plugin_module("motion_context_node")
+sampler_node = load_plugin_module("sampler_node")
 import folder_paths
+nodes_video = importlib.import_module("comfy_extras.nodes_video")
 
 
 def _is_within(directory, target):
@@ -218,8 +220,7 @@ class MotionContextArithmeticTest(unittest.TestCase):
         self.assertTrue(latent["optional"], "latent_path is optional: video_path still works")
 
     def test_the_save_node_writes_one_clip_under_a_name_the_prune_script_protects(self):
-        # It is the only latent writer on a one-pass render, so its default file name has to carry the
-        # `_p1` marker: prune_latents keeps a project's newest `_p1`/`_p2` pair and sweeps the rest.
+        # Its default file name has to carry the `_p1` marker: prune_latents keeps a project's newest `_p1`/`_p2` pair and sweeps the rest.
         spec = importlib.util.spec_from_file_location("prune_latents", ROOT / "scripts" / "prune_latents.py")
         prune_latents = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(prune_latents)
@@ -241,6 +242,63 @@ class MotionContextArithmeticTest(unittest.TestCase):
                 motion_context_node.TelaMotionContextSaveLatent.execute(
                     {"samples": torch.ones((2, 24, 12, 2, 2))}, default)
         self.assertEqual(empty, {}, "a batch is refused before anything is written")
+
+    def test_a_latent_the_sampler_wrote_on_a_one_pass_render_builds_a_canvas(self):
+        # A one-pass render used to leave the next clip nothing to carry. The sampler now writes the
+        # clip's only latent itself; the canvas node must pin its tail rows exactly as it does an
+        # engine-written one.
+        store = {}
+        with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)) as dirs, \
+                _safetensors_store(store):
+            output, _input, _temp = dirs
+            written = output / "tela_mc" / "prev_p1.safetensors"
+            sampler_node.save_latent(written, {"samples": _rows(12).unsqueeze(0)})
+            with self.assertNoLogs(motion_context_node.logger.name, level="INFO"):
+                out = motion_context_node.TelaMotionContextCanvasLatent.execute(39, 22, latent_path=str(written))
+            canvas = store[str(pathlib.Path(out.args[0]).resolve())]["latent"]
+        self.assertEqual(out.args[1], "", "no pass-2 canvas without a pass-2 latent")
+        self.assertEqual(tuple(canvas.shape), (24, 12, 2, 2))
+        for slot in range(7):   # the tail's rows 5..11 land in the pin window
+            torch.testing.assert_close(canvas[:, slot], torch.full((24, 2, 2), float(5 + slot + 1)))
+        self.assertEqual(torch.count_nonzero(canvas[:, 7:]).item(), 0)
+
+    def test_the_segment_save_is_save_video_that_hands_the_latent_paths_on(self):
+        # The server takes its output nodes in no particular order, so a chain whose segments are
+        # saved with Save Video alone can put clip 2 on screen before clip 1. MC: Save segment is
+        # Save Video with the clip's latent paths passing through: fed from its outputs, the next
+        # clip's canvas waits for this segment to be saved.
+        node = motion_context_node.TelaMotionContextSaveSegment
+        self.assertTrue(issubclass(node, nodes_video.SaveVideo))
+        schema = node.define_schema()
+        self.assertEqual((schema.node_id, schema.display_name, schema.category),
+                         ("TelaSparkMotionContextSaveSegment", "Tela-Spark MC: Save segment", "Tela-Spark"))
+        self.assertEqual([port["id"] for port in schema.inputs],
+                         ["video", "filename_prefix", "pass1_latent_path", "pass2_latent_path"])
+        # Sockets, not text widgets: a path is meant to be wired, and resync_workflows.py reads a
+        # plain widget list, which Save Video's format and codec combo would break.
+        self.assertEqual([port["id"] for port in schema.outputs], ["video", "pass1_latent_path", "pass2_latent_path"])
+        self.assertTrue(all(port.get("force_input") for port in schema.inputs[2:]))
+        self.assertTrue(schema.is_output_node)
+        self.assertEqual(schema.hidden, ["prompt", "extra_pnginfo"],
+                         "hidden inputs kept from Save Video (the stub's names): the segment keeps the prompt and workflow in its metadata")
+        del nodes_video.saved[:]
+        out = node.execute({"clip": 1}, "video/Tela_chain/clip_1", "/out/clip1_p1.safetensors", "")
+        self.assertEqual(nodes_video.saved, [({"clip": 1}, "video/Tela_chain/clip_1", "auto", None)],
+                         "saved by Save Video itself, in its Auto format")
+        self.assertEqual((out.args, out.ui), (({"clip": 1}, "/out/clip1_p1.safetensors", ""), {"images": ["saved"]}))
+
+    def test_the_segment_save_owns_its_schema_fields_once_save_video_is_loaded(self):
+        # ComfyUI caches schema fields on a class and fills each only while it is None. A subclass
+        # that inherits them filled from its base reports the base's outputs: a link from either
+        # latent-path output could then not be validated, and a Run of the chain would render clip 1
+        # alone. The node starts its caches over, so it owns its schema fields either way.
+        nodes_video.SaveVideo.GET_SCHEMA()
+        node = motion_context_node.TelaMotionContextSaveSegment
+        self.assertEqual(len(nodes_video.SaveVideo.RETURN_TYPES), 1, "the base was read first, as in ComfyUI")
+        self.assertEqual(node.RETURN_TYPES, [port["type"] for port in node.define_schema().outputs],
+                         "its own three outputs, not the base's one")
+        self.assertEqual(node.OUTPUT_IS_LIST, [False, False, False])
+        self.assertEqual(node.CATEGORY, "Tela-Spark")
 
     def test_a_bad_upscaling_latent_path_is_named_in_the_error(self):
         with tempfile.TemporaryDirectory() as folder:

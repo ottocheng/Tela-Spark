@@ -70,9 +70,10 @@ ENGINE_PASSTHROUGH = (
      "Path to a canvas latent (MC: Build Canvas writes it from the previous clip's video or "
      "first-pass latent). Pins its carried rows directly and skips the VAE encode."),
     ("pass1_latent_out", "pass1-latent-out", "text", "", None, "Pass 1 Latent Out",
-     "Where the engine writes the latent PASS 1 sampled (768P grid): a path relative to ComfyUI's "
-     "output folder, or an absolute one inside it. The next clip's pass 1 pins it through MC Build "
-     "Canvas . latent_path, byte-identical, with no VAE round trip. Written only on a two-pass render."),
+     "Where the latent PASS 1 sampled is written (768P grid): by the engine on a two-pass render, by "
+     "the node itself on a one-pass render, where it is the clip's only latent. A path relative to "
+     "ComfyUI's output folder, or an absolute one inside it. The next clip's pass 1 pins it through "
+     "MC Build Canvas . latent_path, byte-identical, with no VAE round trip."),
     ("pass2_latent_out", "pass2-latent-out", "text", "", None, "Pass 2 Latent Out",
      "Where the engine writes the latent PASS 2 sampled (the 2K grid): a path relative to ComfyUI's "
      "output folder, or an absolute one inside it. Feed it to the next clip's MC Build Canvas . "

@@ -41,15 +41,16 @@ class RuntimeNodeTest(unittest.TestCase):
             coro2.send(None)
         except StopIteration as done2:
             nodes = done2.value
-        self.assertEqual(len(nodes), 9)
+        self.assertEqual(len(nodes), 10)
         # The four deprecated nodes and the three unused MC helpers are gone for good; a regression
         # that re-registers one shows up here as an unexpected id. MC: Save clip latent is back: the
-        # latent carry it writes is what pins a chain link byte-identically.
+        # latent carry it writes is what pins a chain link byte-identically. MC: Save segment is Save
+        # Video handing the clip's latent paths on, so the next clip waits for the segment.
         self.assertEqual(
             sorted(n.__name__ for n in nodes),
             ["TelaAddLoRA", "TelaCheckRuntime", "TelaFL2VASampler", "TelaMotionContextCanvasLatent",
-             "TelaMotionContextMask", "TelaMotionContextSaveLatent", "TelaMotionContextTrim",
-             "TelaRef2VASampler", "TelaResolution"])
+             "TelaMotionContextMask", "TelaMotionContextSaveLatent", "TelaMotionContextSaveSegment",
+             "TelaMotionContextTrim", "TelaRef2VASampler", "TelaResolution"])
 
     def test_register_routes_is_idempotent(self):
         runtime_node = load_plugin_module("runtime_node")

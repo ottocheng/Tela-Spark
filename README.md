@@ -184,12 +184,13 @@ strip them — a partial LoRA loads, renders, and is subtly wrong.
 | **MC: Build Canvas** | `TelaSparkMotionContextCanvasLatent` | Copies the previous clip's latents into the pin window of the next render (`latent_path` for pass 1, `upscaling_latent_path` for pass 2), or re-encodes the carried frames of its delivered video (`video_path`) when it left none. Outputs a canvas for each pass. |
 | **MC: Build mask** | `TelaSparkMotionContextMask` | The mask that says which frames are pinned; the carried window is held at 0, an exact copy (`ramp` grades it 0→1 instead). |
 | **MC: Trim pinned head** | `TelaSparkMotionContextTrim` | Drops the pinned frames from the finished clip, and `tail_frames` from its end at a join. |
-| **MC: Save clip latent** | `TelaSparkMotionContextSaveLatent` | Writes the sampler's final latent under `output/tela_mc/`: the carry for a one-pass chain. On a two-pass render use the sampler's `Pass 1 Latent Out` / `Pass 2 Latent Out` instead. |
+| **MC: Save clip latent** | `TelaSparkMotionContextSaveLatent` | Writes the sampler's final latent under `output/tela_mc/` for the next clip to pin, by a typed path. Where the path can be linked, the sampler's `Pass 1 Latent Out` (and `Pass 2 Latent Out` on a two-pass render) does the same with nothing to type. |
+| **MC: Save segment** | `TelaSparkMotionContextSaveSegment` | Save Video, in its Auto format, that also hands the clip's `pass1_latent_path` and `pass2_latent_path` on. Feed the next clip's `MC Build Canvas` from its outputs and the server has to save this segment before it renders the next clip, whatever order it takes the output nodes in. |
 | **Set** / **Get** | `TelaSparkSet` / `TelaSparkGet` | Pass a value by name instead of a wire: a `Get` takes the value of the `Set` of the same name, from its own graph first and then from the graphs that contain it, so a `Set` on the front page reaches every clip. Renaming a `Set` renames the `Get`s that read it. Pasting a `Set` together with its `Get`s keeps their names, and the pasted `Get`s then read the original `Set`: rename the pasted `Get`s, and the pasted `Set` to match. Both live in the browser only; the editor swaps each `Get` for the node behind its `Set` before a prompt is sent. |
 
-Both samplers output `video_latent` (LATENT), `audio` (AUDIO) and `images` (IMAGE), and on a
-two-pass render also `pass1_latent_path` and `pass2_latent_path` (STRING), the files a chain pins
-(see [Motion context](#motion-context)). Their remaining inputs — `gpu_limit`, `preload_codecs`,
+Both samplers output `video_latent` (LATENT), `audio` (AUDIO) and `images` (IMAGE). A render from
+the empty latent also outputs `pass1_latent_path`, and a two-pass render `pass2_latent_path` (STRING):
+the files a chain pins (see [Motion context](#motion-context)). Their remaining inputs — `gpu_limit`, `preload_codecs`,
 `prompt_neg`, `facefix`, `diff_diffusion`, `keyframe_until`, `cuda_graph`, `ref_mask`, `dwd_adapter`,
 `window_frames`, `window_overlap`, `window_rope`, `vae_tileshare` and `force_single_pass` — are not
 covered here; each carries its tooltip in the editor.
@@ -209,7 +210,7 @@ The sampler takes no width, height or frame count. Geometry comes from an
   **Tela-Spark Resolution** node's `width` and `height` into the Empty MiniMax H3 AV Latent (pass 1
   stays at 768P), and its `upscaling`, `upscaling_width` and `upscaling_height` into the sampler's
   `upscaling`, `upscaling_width` and `upscaling_height`; the LatentUpscale bridge and the second
-  sampler are then no longer needed. A 768P preset gives `upscaling` off, so it still renders one pass.
+  sampler are then no longer needed. A 768P preset gives `upscaling` off, so it still renders one pass; a chain carries all the same, because on a one-pass render the sampler writes the clip's one latent itself.
 
 H3 wants dimensions that are a multiple of **32** and a frame count of **`17 × n + 5`** — 5, 22, 39,
 56, 73, 90, 107, 124 … The engine refuses anything else. The bundled examples derive the frame count from a
@@ -345,22 +346,25 @@ previous clip in as a guide video — and better:
 
 A chain carries each clip's **latents** into the next clip, one per pass: pass 1 pins the previous
 clip's first-pass latent, pass 2 pins its second-pass latent, the frames the viewer actually saw.
-The sampler writes both during a two-pass render and hands their paths on as outputs, so a chain is
-wired inside one graph and each clip waits for the one before it. That is the shipped Ref2VA
+The sampler hands their paths on as outputs (both on a two-pass render from the empty latent, the
+first-pass one on a one-pass render as well), so a chain is
+wired inside one graph and each clip waits for the one before it. In the shipped example the paths
+pass through each clip's **MC: Save segment**, so the next clip also waits for the previous segment
+to be saved. That is the shipped Ref2VA
 example: three 10-second clips and the merged film from one Run.
 
 ```
-run N    Sampler ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo ─▶ writes clip N
-         Sampler . pass1_latent_out ─▶ engine writes output/tela_mc/<clip>_p1.safetensors
+run N    Sampler ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ MC: Save segment ─▶ writes clip N
+         Sampler . pass1_latent_out ─▶ writes output/tela_mc/<clip>_p1.safetensors
          Sampler . pass2_latent_out ─▶ engine writes output/tela_mc/<clip>_p2.safetensors
-run N+1  Sampler N . pass1_latent_path ────────▶ MC Build Canvas . latent_path
-         Sampler N . pass2_latent_path ────────▶ MC Build Canvas . upscaling_latent_path
+run N+1  Sampler N . pass1_latent_path ─▶ MC: Save segment N ─▶ MC Build Canvas . latent_path
+         Sampler N . pass2_latent_path ─▶ MC: Save segment N ─▶ MC Build Canvas . upscaling_latent_path
          MC Build Canvas ─▶ canvas_latent_path ──────────────┬─▶ Sampler . canvas_latent
                                                            ├─▶ MC Build mask . canvas_latent_path
                                                            └─▶ MC Trim pinned head . canvas_latent_path
          MC Build Canvas ─▶ upscaling_canvas_latent_path ─▶ Sampler . upscaling_canvas_latent
          MC Build mask ─▶ mask_path ─▶ Sampler . mask
-         Sampler . images, audio ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo
+         Sampler . images, audio ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ MC: Save segment
          CreateVideo N ─▶ Concatenate Video ─▶ SaveVideo ─▶ the film
 ```
 
@@ -442,13 +446,16 @@ Rules that matter:
   end. H3's last frames are degraded and its motion winds down, which stiffens the motion after the
   join; 17 frames is one whole latent cycle, so the arithmetic stays exact.
 
-- **Two latents come out of one render, and they are not interchangeable.** `pass1_latent_out`
-  writes, at the top of the refine, the latent **pass 1 sampled**, the 768P grid (`24, 72, 48, 84`
-  at 16:9, 26.6 MB): feed it to the next clip's `latent_path`. `pass2_latent_out` writes, after the
-  refine, the latent **pass 2 sampled**, on the upscaling grid (`24, 72, 68, 120`, 53.8 MB): feed it
-  to the next clip's `upscaling_latent_path`. Both take a path relative to ComfyUI's output folder,
-  or an absolute one inside it, and both are written only on a two-pass render. A latent cannot be
-  resized, so the engine refuses each one on the other's grid by name.
+- **A two-pass render writes two latents, and they are not interchangeable.** `pass1_latent_out`
+  writes the latent **pass 1 sampled**, the 768P grid (`24, 72, 48, 84` at 16:9, 26.6 MB): feed it
+  to the next clip's `latent_path`. `pass2_latent_out` writes, after the refine, the latent
+  **pass 2 sampled**, on the upscaling grid (`24, 72, 68, 120`, 53.8 MB): feed it to the next clip's
+  `upscaling_latent_path`. Both take a path relative to ComfyUI's output folder, or an absolute one
+  inside it. The first is written by every render that samples from the empty latent: by the engine
+  at the top of the refine, or by the node itself on a one-pass render, where it is the clip's only
+  latent, so a 768P chain carries like a 2K one. An input-latent refinement, or Denoise 0, writes
+  none. The second is written only on a two-pass render. A latent cannot be resized, so the
+  engine refuses each one on the other's grid by name.
 
 - **The saved head repeats the previous clip, so leave `trim_frames` equal to the canvas node's
   `tail_frames`, which is the mask's `pin_frames`.**
@@ -474,8 +481,10 @@ Rules that matter:
 
 
 Inside one graph the chain is ordinary wiring: sampler N's `pass1_latent_path` and
-`pass2_latent_path` feed clip N+1's `MC Build Canvas`, and those links are what make clip N+1 wait
-for clip N. Across graphs the same paths are typed; each is resolved inside ComfyUI's `output/`,
+`pass2_latent_path` feed clip N's **MC: Save segment**, whose outputs feed clip N+1's
+`MC Build Canvas`; those links are what make clip N+1 wait for clip N and for its segment to be
+saved. The server takes a prompt's output nodes in no particular order, so wired straight from
+sampler to canvas, a chain can render and save clip 2 before clip 1's segment is written. Across graphs the same paths are typed; each is resolved inside ComfyUI's `output/`,
 `input/` or `temp/` folder. Submit the next clip only once the previous one's `_p1` and `_p2`
 exist: a file that is not there yet carries nothing. The sampler does raise when it asked the
 engine to write a latent and the file is missing afterwards.
@@ -510,7 +519,8 @@ output/tela_mc/<clip>_p2.safetensors   pass 2, the 2K grid     (53.8 MB)
 ```
 
 Set the sampler's `pass1_latent_out` / `pass2_latent_out` to those paths, relative to ComfyUI's
-output folder. A 3-clip chain keeping both latents per clip is 241 MB; accepted and pruned, 0.
+output folder. A 3-clip chain keeping both latents per clip is 241 MB (a 768P chain keeps only the
+pass-1 files, 80 MB); accepted and pruned, 0.
 When a clip is signed off, record it and prune:
 
 ```bash
@@ -534,13 +544,18 @@ cleans those up. The script cannot see ComfyUI's queue: run it while nothing is 
 
 - [TooT-Tela-Spark-Ref2VA](example_workflow/TooT-Tela-Spark-Ref2VA.json) — **a three-clip chain past
   the 15 s limit, from one Run.** The reference picture and a voice reference, the 4-step turbo
-  fusion LoRA at 0.4 in pass 1 and 0.8 in pass 2, `video_shift` 12, 16:9 2K (pass 1 samples at
-  1344×768, upscaled to 1920×1088 in the same session). The front page shows every input and
-  output node — the reference picture and voice, the three clips' prompts, the two LoRAs, the
-  resolution, the clip length, the motion-context controls, the three segments' saves, the join
-  and the film's save — each in a labelled group, and every value a clip shares has a **Set** node
-  beside the node that feeds it. It is saved at 50% zoom: the whole page on a 1920×1080 screen.
-  Three subgraphs, **Clip 1 - Anchor Clip**, **Clip 2 - Intermediate Clip** and **Clip 3 - Ending
+  fusion LoRA at 0.4, and at 0.8 in the second pass of a 2K preset, `video_shift` 12, 16:9 at 768P
+  (1344×768, one pass). The Resolution node's preset moves the whole chain: a 2K preset samples
+  pass 1 at 1344×768 and upscales to 1920×1088 in the same session. The front page shows every
+  input and
+  output node — the reference picture and voice, the three clips' prompts, the base model (a
+  `checkpoint` combo on each clip block, one model for the chain), the two LoRAs, the resolution,
+  the clip length, the motion-context controls, the three segments' saves, the join and the film's
+  save — each in a labelled group. Each segment is saved by **MC: Save segment**, which hands the
+  clip's latent paths to the next clip: clip 2 starts only once clip 1 is saved, so the segments
+  arrive in order whatever order the server picks for the output nodes. Every value a clip shares
+  has a **Set** node beside the node that feeds it. It is saved at 50% zoom: the whole page on a
+  1920×1080 screen. Three subgraphs, **Clip 1 - Anchor Clip**, **Clip 2 - Intermediate Clip** and **Clip 3 - Ending
   Clip**, fold away only what renders a clip: open one to see its sampler, trim and encoder (clips
   2 and 3 also carry the motion-context canvas and mask). The sampler's own settings are in there
   with it. Each clip takes its prompt into an input slot from its prompt node on the front page,
@@ -550,8 +565,10 @@ cleans those up. The script cannot see ComfyUI's queue: run it while nothing is 
   swaps each `Get` for the node behind its `Set` before a prompt is sent. Each clip says one line
   of about twenty words to a locked-off camera. One Run writes three segments,
   `video/Tela_chain/clip_1..3`, and the joined film, `video/Tela_chain/film`: 653 frames, 27.2 s.
-  Expect just over half an hour at 2K on a GB10-class machine (34 minutes measured). The face
-  sits at the centre of the frame from the first frame to the last, and the film's own
+  Expect about a quarter of an hour at 768P on a GB10-class machine (15 minutes measured), just
+  over half an hour at 2K (34 minutes measured); the chain carries the same at either, since on a
+  one-pass render the sampler writes each clip's one latent itself. Measured on the 2K film: the
+  face sits at the centre of the frame from the first frame to the last, and the film's own
   frame-to-frame step is 0.45 luma; each clip starts about three luma darker than the one before
   it, which is the one visible seam (see **The pin is held; `ramp` grades it** under Motion
   context).
@@ -674,6 +691,7 @@ sets against the schemas, so drift there fails `pytest` even though the resync d
 | `unknown option '…'` | An option reached Tela that its model layer does not accept. |
 | `<option>=auto: on or off` | An untouched default reached the engine. |
 | Node does nothing after a re-queue | ComfyUI cached the previous latent for identical inputs. Change the seed. |
+| A later segment is saved before an earlier one, or one seems missing while the Run is going | The server takes the output nodes in no particular order, and in a chain wired straight from sampler to canvas a clip's save can wait for a later clip's whole render. Save the segments with **MC: Save segment** and feed the next clip's canvas from its outputs, as the shipped example does. |
 | `text_evictions=1` in the log | Expected. The text encoder is released after encoding to save memory. |
 | Motion-context node fails with an ffmpeg message | `ffmpeg`/`ffprobe` are not on the ComfyUI process's `PATH`. |
 | `MC: Build Canvas` renders a plain clip | `latent_path`, `upscaling_latent_path` or `video_path` is blank, or names a file that is not there yet. Paths resolve inside ComfyUI's `output/`, then `input/`, then `temp/`; latent-out paths are relative to `output/`. |
@@ -683,7 +701,7 @@ sets against the schemas, so drift there fails `pytest` even though the resync d
 | Render fails on `attn=fp4` or `mma_fp4` | fp4 attention needs Blackwell (sm_120/121). Set `attention` and `sparse_attention` to `fp8` or `int8`. |
 | Sampler widgets load with shifted values, or the queue rejects them | The workflow was saved before `spark_tau` was removed (25 Dec 2026), or before the canvas node's `latent_path` became `video_path` (27 Dec 2026), or before `latent_path` was added back alongside it (28 Dec 2026). Run `python scripts/resync_workflows.py <workflow.json>` with ComfyUI's Python, then reload it. |
 | `Required input is missing: video_path` when submitting a latent-only chain | Older workflow: `video_path` was required before 28 Dec 2026. Both `video_path` and `latent_path` are optional now, so run `scripts/resync_workflows.py` on the workflow. |
-| `MC Build Canvas` writes no `_p1` file, or the next clips carry nothing | Across graphs, submit clip N+1 only after clip N's `_p1` and `_p2` exist. Inside one graph, wire the sampler's `pass1_latent_path` / `pass2_latent_path` outputs into the next clip's canvas node. |
+| No `_p1` file appears (`Pass 1 Latent Out` writes it), or the next clips carry nothing | Across graphs, submit clip N+1 only after clip N's `_p1` and `_p2` exist. Inside one graph, wire the sampler's `pass1_latent_path` / `pass2_latent_path` outputs into the next clip's canvas node. |
 | `pass1-latent-out=…` missing from the engine log although the sampler was set | A pack developer changed `ENGINE_PASSTHROUGH` in `backend.py`; the worker keeps its own copy of the keys in `latent_worker.py` (`PASSTHROUGH_KEYS`), and a test holds the two equal. Restart ComfyUI after either changes. |
 
 | `Upscaling Canvas Latent needs a Mask` | Pass 2 reads the canvas file wherever the mask pins, and the file's rows past the pin window are zeros: without a mask the whole 2K pass would sample from nothing. Give `MC Build Canvas` a previous clip and leave `MC Build mask` on. |

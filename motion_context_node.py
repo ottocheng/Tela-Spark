@@ -33,17 +33,16 @@ import subprocess
 import tempfile
 import torch
 from comfy_api.latest import io
+from comfy_extras.nodes_video import SaveVideo
 
 from .backend import H3_FPS
-from .sampler_node import CONDITION_VIDEO_VAE, load_vae
+from .sampler_node import CONDITION_VIDEO_VAE, LATENT_FILE_FORMAT as _FORMAT, load_vae, save_latent
 
 logger = logging.getLogger(__name__)
 
 # The tail length MiniMax's Motion Context opens on: 22 frames is the longest window that is a
 # whole number of latent steps without spending seconds of the render on frames you discard.
 DEFAULT_TAIL_FRAMES = 22
-
-_FORMAT = "tela_spark_motion_context_frames_v1"
 
 
 def _check_h3_frames(frames: int, what: str) -> int:
@@ -305,7 +304,7 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
         # The pass-2 canvas: the previous clip's OWN pass-2 latent, relocated onto the upscaling grid.
         # Same relocation as the pass-1 canvas below, only the grid it arrives on differs. Without it
         # pass 2 upsamples its own pass 1, which is not what the viewer saw.
-        upscaling = _inside_comfy(upscaling_latent_path, "upscaling_latent")
+        upscaling = _inside_comfy(upscaling_latent_path, "upscaling_latent") if upscaling_latent_path.strip() else None
         upscaling_canvas = ""
         if upscaling is not None:
             upscaling_canvas = _write_canvas(load_file(str(upscaling))["latent"], full, keep, geiru_drop)
@@ -461,9 +460,10 @@ class TelaMotionContextSaveLatent(io.ComfyNode):
     """Write this clip's latent so the next clip can pin it directly.
 
     It is the sampler's final latent: pass 2 on a two-pass render, which only `upscaling_latent_path`
-    accepts, and the only latent on a one-pass render, which `latent_path` accepts. On a two-pass
-    render the sampler's `Pass 1 Latent Out` and `Pass 2 Latent Out` are the better route: the engine
-    writes both during the render and their paths are outputs, so no typed path is needed.
+    accepts, and the only latent on a one-pass render, which `latent_path` accepts. Wherever the path
+    can be linked, the sampler's `Pass 1 Latent Out` (and `Pass 2 Latent Out` on a two-pass render)
+    is the better route: it is written during the render and handed on as an output, so nothing has
+    to be typed.
     Measured on a 1088x1920 chain: pinning a saved latent is byte-identical (mean abs 0.00000000
     across every pinned row), while the pixel round trip (decode, resize, re-encode) cost about 8
     luma per link, uniform across R/G/B.
@@ -500,21 +500,66 @@ class TelaMotionContextSaveLatent(io.ComfyNode):
     def execute(cls, latent, filename_prefix, enabled=True):
         if not enabled:
             return io.NodeOutput()
-        from safetensors.torch import save_file
-
         samples = latent["samples"]
         if samples.dim() != 5:
             raise ValueError(f"Expected an H3 video latent [c, t, h, w] batched, got shape {tuple(samples.shape)}.")
         if samples.shape[0] != 1:
             raise ValueError(f"MC: Save clip latent saves one clip; got a batch of {samples.shape[0]}. "
                              "Split the batch first: a canvas is one clip's latent.")
-        # The engine reads a single clip as [24, t, h, w].
-        tensor = samples[0]
         folder, filename, counter, _, _ = folder_paths.get_save_image_path(
             filename_prefix, folder_paths.get_output_directory())
         path = Path(folder) / f"{filename}_{counter:05d}_.safetensors"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        save_file({"latent": tensor.detach().cpu().contiguous().to(torch.float32)},
-                  str(path), metadata={"format": _FORMAT})
+        save_latent(path, latent)
         logger.info("[Tela-Spark] Motion context: saved clip latent %s", path)
         return io.NodeOutput()
+
+
+class TelaMotionContextSaveSegment(SaveVideo):
+    """Save Video that hands a clip's latent paths on, so the next clip waits for this segment.
+
+    The server takes its output nodes in no particular order, so in a chain whose segments are saved
+    with Save Video a clip's segment could appear only after a later clip's whole render. With the
+    next clip's MC Build Canvas fed from this node's outputs, the server has to save this clip
+    before it renders the next.
+    """
+
+    # ComfyUI caches schema fields on a class and fills each only while it is None. Inherited filled
+    # from the base they would hide this node's own, so they start over here whatever the base holds.
+    _DESCRIPTION = _CATEGORY = _EXPERIMENTAL = _DEPRECATED = _DEV_ONLY = _API_NODE = None
+    _OUTPUT_NODE = _HAS_INTERMEDIATE_OUTPUT = _INPUT_IS_LIST = _OUTPUT_IS_LIST = None
+    _NOT_IDEMPOTENT = _ACCEPT_ALL_INPUTS = _RETURN_TYPES = _RETURN_NAMES = _OUTPUT_TOOLTIPS = None
+
+    @classmethod
+    def define_schema(cls):
+        schema = super().define_schema()
+        schema.node_id = "TelaSparkMotionContextSaveSegment"
+        schema.display_name = "Tela-Spark MC: Save segment"
+        schema.category = "Tela-Spark"
+        schema.description = ("Save Video that hands the clip's latent paths on, so the next clip of a "
+                              "chain waits for this segment to be saved.")
+        schema.search_aliases = []
+        # Saved in Save Video's Auto format, MP4 and H.264. The format and codec widgets stay off: a
+        # path is wired, not typed, and the pack's resync reads a plain widget list.
+        schema.inputs = [*schema.inputs[:2],
+                         io.String.Input("pass1_latent_path", display_name="pass1_latent_path", optional=True,
+                                         force_input=True,
+                                         tooltip="This clip's pass1_latent_path. The output of the same name "
+                                                 "goes into the next clip's MC Build Canvas . latent_path."),
+                         io.String.Input("pass2_latent_path", display_name="pass2_latent_path", optional=True,
+                                         force_input=True,
+                                         tooltip="This clip's pass2_latent_path. The output of the same name "
+                                                 "goes into the next clip's MC Build Canvas . upscaling_latent_path.")]
+        schema.outputs = [*schema.outputs,
+                          io.String.Output("pass1_latent_path", display_name="pass1_latent_path",
+                                           tooltip="The path wired in, available once this segment is saved. "
+                                                   "Wire it into the next clip's MC Build Canvas . latent_path."),
+                          io.String.Output("pass2_latent_path", display_name="pass2_latent_path",
+                                           tooltip="The path wired in, available once this segment is saved. "
+                                                   "Wire it into the next clip's MC Build Canvas . "
+                                                   "upscaling_latent_path.")]
+        return schema
+
+    @classmethod
+    def execute(cls, video, filename_prefix, pass1_latent_path="", pass2_latent_path=""):
+        saved = super().execute(video=video, filename_prefix=filename_prefix, format="auto")
+        return io.NodeOutput(saved.args[0], pass1_latent_path, pass2_latent_path, ui=saved.ui)

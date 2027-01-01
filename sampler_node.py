@@ -54,6 +54,19 @@ def load_vae(selection, default_filename, cache=None):
     return vae
 
 
+LATENT_FILE_FORMAT = "tela_spark_motion_context_frames_v1"
+
+
+def save_latent(path, latent):
+    """Write one clip's latent where MC Build Canvas reads it: a single float32 tensor `latent`, [c, t, h, w]."""
+    from safetensors.torch import save_file  # here, not at module scope: the tests patch this one
+
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    save_file({"latent": latent["samples"][0].detach().cpu().contiguous().to(torch.float32)},
+              str(path), metadata={"format": LATENT_FILE_FORMAT})
+    return str(path)
+
+
 def sampler_outputs(latent, audio, video_vae, *, images=None, vae_cache=None, latent_paths=("", "")):
     if images is None:
         vae = load_vae(video_vae, CONDITION_VIDEO_VAE, cache=vae_cache)
@@ -318,9 +331,10 @@ def sampler_schema(node_id, display_name, model_type):
     outputs.append(io.Image.Output("images",
                                   tooltip="Decoded image frames at 24 fps. Audio is returned separately."))
     outputs.append(io.String.Output("pass1_latent_path",
-                                    tooltip="Where Pass 1 Latent Out wrote this clip's first-pass latent. "
-                                            "Wire it into the next clip's MC Build Canvas . latent_path. "
-                                            "Empty on a one-pass render."))
+                                    tooltip="Where this clip's pass 1 latent was written: by the engine on a "
+                                            "two-pass render, by this node on a one-pass render. Wire it into "
+                                            "the next clip's MC Build Canvas . latent_path. Empty when Pass 1 "
+                                            "Latent Out is blank, on an input-latent refinement, or at Denoise 0."))
     outputs.append(io.String.Output("pass2_latent_path",
                                     tooltip="Where Pass 2 Latent Out wrote this clip's second-pass latent. "
                                             "Wire it into the next clip's MC Build Canvas . "
@@ -505,7 +519,15 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
             if path and upscaling and not Path(path).is_file():
                 raise FileNotFoundError(
                     f"The engine was asked to write {path} but did not; the next clip would carry nothing.")
-            written.append(path if path and upscaling else "")
+            if not path:
+                written.append("")
+            elif upscaling:
+                written.append(path)
+            else:
+                # The engine writes the two latents inside the refine, which a one-pass render never
+                # runs. The clip's only latent is this node's, so it is written here: a 768P chain
+                # then carries like a 2K one.
+                written.append(save_latent(path, latent) if name == "pass1_latent_out" else "")
         return sampler_outputs(latent, audio, video_vae, images=images, latent_paths=written)
 
     positive, clip = encode_conditions(model_type, geometry, prompt, first, last_frame, pictures,

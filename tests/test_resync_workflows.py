@@ -63,6 +63,18 @@ class ResyncWorkflowsTest(unittest.TestCase):
                          ["latent_path", "frames", "tail_frames", "enabled", "geiru_drop"])
         self.assertEqual(node["widgets_values"], ["", 90, 22, True, True])
 
+    def test_the_link_counter_covers_the_links_inside_subgraphs(self):
+        # The editor numbers every link of a workflow, inside blocks included, with one counter, so
+        # a wire added inside a block can carry the highest id. Resync used to lower the counter to
+        # the top-level maximum, under ids that already exist.
+        sampler = {"id": 2, "type": "TelaSparkRef2VASampler", "outputs": [], "widgets_values": [],
+                   "inputs": [{"name": "samples", "type": "LATENT", "link": 4}]}
+        workflow = {"last_link_id": 9, "links": [[4, 1, 0, 2, 0, "LATENT"]], "nodes": [sampler],
+                    "definitions": {"subgraphs": [{"id": "clip", "inputs": [], "nodes": [], "links": [
+                        {"id": 9, "origin_id": -10, "origin_slot": 0, "target_id": 7, "target_slot": 0, "type": "STRING"}]}]}}
+        resync_workflows.resync_links(workflow, sampler)
+        self.assertEqual(workflow["last_link_id"], 9)
+
     def test_reuses_saved_input_entries_and_creates_minimal_only_for_new_names(self):
         node = {
             "type": "TelaSparkRef2VASampler",
@@ -379,24 +391,41 @@ class ExampleWorkflowTest(unittest.TestCase):
         by_id = {node["id"]: node for node in workflow["nodes"]}
         # The owner names and renames the blocks; they are told apart by what they carry: the anchor
         # takes only its prompt, each later clip also takes the latents of the one before.
+        top_nodes = {str(node["id"]): node for node in workflow["nodes"]}
         placed = [instance for _definition, instance in _workflow.subgraphs(workflow)]
         clips = [next(instance for instance in placed if not any(entry["name"] == "latent_path" for entry in instance["inputs"]))]
         by_link = {link[0]: link for link in workflow["links"]}
+
+        def fed_by(node, name):
+            """The id of the node whose output feeds `node`'s input `name`."""
+            return by_link[next(entry for entry in node["inputs"] if entry["name"] == name)["link"]][1]
+
         while len(clips) < 3:
+            # The next clip's latent_path comes out of the previous clip's segment save, whose video
+            # comes out of that clip.
             previous = clips[-1]
-            clips.append(next(instance for instance in placed if any(
-                entry["name"] == "latent_path" and by_link[entry["link"]][1] == previous["id"] for entry in instance["inputs"])))
+            clips.append(next(instance for instance in placed
+                              if any(entry["name"] == "latent_path" for entry in instance["inputs"])
+                              and fed_by(top_nodes[str(fed_by(instance, "latent_path"))], "video") == previous["id"]))
         self.assertEqual([entry["name"] for entry in clips[0]["inputs"]], ["prompt"])
         # Nothing a user supplies or receives hides inside a block; a block folds away only what renders a clip.
         user_facing = {"LoadImage", "LoadAudio", "SaveVideo", "ConcatenateVideo", "TelaSparkResolution", "TelaSparkAddLoRA",
                        "ComfyMathExpression", "EmptyMiniMaxH3LatentAV", "PrimitiveBoolean", "PrimitiveFloat", "PrimitiveInt",
-                       "PrimitiveStringMultiline"}
+                       "PrimitiveStringMultiline", "TelaSparkMotionContextSaveSegment"}
         inside = {node["type"] for definition, _instance in _workflow.subgraphs(workflow) for node in definition["nodes"]}
         self.assertTrue(user_facing <= {node["type"] for node in workflow["nodes"]}, "an input or output node is missing from the front page")
         self.assertEqual(inside, {"TelaSparkGet", "TelaSparkRef2VASampler", "TelaSparkMotionContextCanvasLatent",
                                   "TelaSparkMotionContextMask", "TelaSparkMotionContextTrim", "CreateVideo"})
         top_links = workflow["links"]
-        self.assertEqual(len(top_links), 30, "twelve to the Sets, four among the inputs, three prompts into their clips, two latent paths per join, three segments to their saves, three into the join and the film")
+        self.assertEqual(len(top_links), 34, "twelve to the Sets, four among the inputs, three prompts into their clips, two latent paths into each of the first two segment saves and two out of each into the next clip, three segments' videos, three into the join and the film")
+        # The server takes its output nodes in no particular order, so each clip's latent paths reach
+        # the next clip through its segment save: the next clip then waits until this one is saved.
+        segments = {node["widgets_values_named"]["filename_prefix"]: node for node in workflow["nodes"]
+                    if node["type"] == "TelaSparkMotionContextSaveSegment"}
+        self.assertEqual(sorted(segments), [f"video/Tela_chain/clip_{number}" for number in (1, 2, 3)])
+        last = segments["video/Tela_chain/clip_3"]
+        self.assertTrue(all(entry["link"] is None for entry in last["inputs"] if entry["name"] != "video")
+                        and all(not output["links"] for output in last["outputs"][1:]), "the last clip hands nothing on")
         sets = {node["id"]: node for node in workflow["nodes"] if node["type"] == "TelaSparkSet"}
         self.assertEqual(len(sets), 12, "the Sets live at the top level: a Get inside a block reads a Set in its own graph or an ancestor")
         feeds = {sets[link[3]]["widgets_values"][0]: by_id[link[1]] for link in top_links if link[3] in sets}
@@ -417,27 +446,32 @@ class ExampleWorkflowTest(unittest.TestCase):
             link = next(link for link in definition["links"] if str(link["target_id"]) == "-20" and link["target_slot"] == output_slot(instance, name))
             return next(node for node in definition["nodes"] if str(node["id"]) == str(link["origin_id"])), link["origin_slot"]
 
-        for earlier, later in zip(clips, clips[1:]):
+        for number, (earlier, later) in enumerate(zip(clips, clips[1:]), 1):
             self.assertEqual([entry["name"] for entry in later["inputs"]], ["prompt", "latent_path", "upscaling_latent_path"])
-            # The links are what make clip N+1 wait for clip N: each canvas takes the latents the
-            # engine wrote for the clip before, one per pass.
-            self.assertEqual(top(later, "latent_path"), inner_source(earlier, "pass1_latent_path"))
-            self.assertEqual(top(later, "upscaling_latent_path"), inner_source(earlier, "pass2_latent_path"))
+            # The links are what make clip N+1 wait for clip N, and for clip N's segment to be saved:
+            # each canvas takes the latents the engine wrote for the clip before, one per pass, handed
+            # on by that clip's MC: Save segment.
+            segment = segments[f"video/Tela_chain/clip_{number}"]
+            self.assertEqual(top(segment, "video"), inner_source(earlier, "VIDEO"))
+            self.assertEqual(top(segment, "pass1_latent_path"), inner_source(earlier, "pass1_latent_path"))
+            self.assertEqual(top(segment, "pass2_latent_path"), inner_source(earlier, "pass2_latent_path"))
+            self.assertEqual(top(later, "latent_path"), (segment, 1))
+            self.assertEqual(top(later, "upscaling_latent_path"), (segment, 2))
             definition = next(definition for definition, instance in _workflow.subgraphs(workflow) if instance is later)
             links = [tuple(link[key] for key in ("id", "origin_id", "origin_slot", "target_id", "target_slot", "type")) for link in definition["links"]]
             inside = lambda node, name: _workflow.fed(workflow, definition["nodes"], links, definition, node, name)  # noqa: E731
             canvas = next(node for node in definition["nodes"] if node["type"] == "TelaSparkMotionContextCanvasLatent")
             sampler = next(node for node in definition["nodes"] if node["type"] == "TelaSparkRef2VASampler")
-            self.assertEqual(inside(canvas, "latent_path"), inner_source(earlier, "pass1_latent_path"))
-            self.assertEqual(inside(canvas, "upscaling_latent_path"), inner_source(earlier, "pass2_latent_path"))
+            self.assertEqual(inside(canvas, "latent_path"), (segment, 1))
+            self.assertEqual(inside(canvas, "upscaling_latent_path"), (segment, 2))
             self.assertEqual(inside(sampler, "upscaling_canvas_latent"), (canvas, 1))
         join = next(node for node in workflow["nodes"] if node["type"] == "ConcatenateVideo")
-        saves = {node["widgets_values_named"]["filename_prefix"]: node for node in workflow["nodes"] if node["type"] == "SaveVideo"}
+        self.assertEqual(top(segments["video/Tela_chain/clip_3"], "video"), inner_source(clips[2], "VIDEO"))
         for number, name in enumerate(("videos.video0", "videos.video1", "videos.video2"), 1):
             self.assertEqual(top(join, name), inner_source(clips[number - 1], "VIDEO"))
-            self.assertEqual(top(saves[f"video/Tela_chain/clip_{number}"], "video"), inner_source(clips[number - 1], "VIDEO"), "each segment is saved on the front page")
+        saves = {node["widgets_values_named"]["filename_prefix"]: node for node in workflow["nodes"] if node["type"] == "SaveVideo"}
         self.assertEqual(top(saves["video/Tela_chain/film"], "video"), (join, 0))
-        self.assertEqual(len(saves), 4)
+        self.assertEqual(list(saves), ["video/Tela_chain/film"], "the film is the one Save Video; the segments go through MC: Save segment")
         # Each clip's prompt is a node of the front page, wired into the block, and in the order of the chain.
         for number, (clip, fragment) in enumerate(zip(clips, ("the first of three", "the second of three", "the last of three")), 1):
             prompt = top(clip, "prompt")
@@ -484,6 +518,30 @@ class ExampleWorkflowTest(unittest.TestCase):
         # The seam cut still reaches it: the earlier clip of a join drops its re-covered tail.
         self.assertEqual(_workflow.fed_any(workflow, anchor_trim, "tail_frames")[0]["type"], "PrimitiveInt")
         self.assertFalse(next(node for node in everything if node["type"] == "TelaSparkMotionContextMask")["widgets_values_named"]["ramp"])
+
+    def test_the_chain_example_ships_at_768p(self):
+        """One pass a clip: the example a newcomer runs takes about fifteen minutes on the machine it
+        was built on, not over half an hour. The Resolution node's preset moves the whole chain."""
+        workflow = self.load(resync_workflows.DEFAULT_TARGETS[0])
+        resolution = next(node for node in workflow["nodes"] if node["type"] == "TelaSparkResolution")
+        self.assertEqual(resolution["widgets_values_named"]["preset"], "16:9 (768P) - 1344 x 768")
+
+    def test_the_base_model_is_chosen_on_each_clip_block_not_inside_it(self):
+        """The diffusion model is a combo on the clip block, so a user changes it without opening the
+        block; the sampler inside takes it from the block's input."""
+        workflow = self.load(resync_workflows.DEFAULT_TARGETS[0])
+        chosen = []
+        for definition, instance in _workflow.subgraphs(workflow):
+            slot = next(i for i, entry in enumerate(definition["inputs"]) if entry["name"] == "checkpoint")
+            chosen.append(instance["widgets_values_named"]["checkpoint"])
+            sampler = next(node for node in definition["nodes"] if node["type"] == "TelaSparkRef2VASampler")
+            socket = next(entry for entry in sampler["inputs"] if entry["name"] == "checkpoint")
+            self.assertIsNotNone(socket.get("link"), f"{definition['name']}: the sampler's model is set inside the block")
+            link = next(l for l in definition["links"] if l["id"] == socket["link"])
+            self.assertEqual((str(link["origin_id"]), link["origin_slot"]), ("-10", slot),
+                             f"{definition['name']}: the sampler's model comes from the block's input")
+        self.assertEqual(len(set(chosen)), 1, "one base model for the chain")
+        self.assertTrue(chosen[0].endswith(".safetensors"), chosen[0])
 
     def test_nothing_dead_is_left_inside_a_block(self):
         """A node inside a block whose outputs feed nothing still goes to the server in every Run, and
@@ -566,8 +624,10 @@ class ExampleWorkflowTest(unittest.TestCase):
                         self.assertEqual(entry.get("link"), link_id)
                         if nodes[str(target_id)].get("type") in schemas and entry.get("type"):
                             self.assertEqual(entry.get("type"), link_type)
-            if workflow["links"]:
-                max_link_id = max(link[0] for link in workflow["links"])
+            inner_ids = [link["id"] for _definition, _instance in _workflow.subgraphs(workflow)
+                         for link in _definition.get("links", [])]
+            if workflow["links"] or inner_ids:
+                max_link_id = max([link[0] for link in workflow["links"]] + inner_ids)
                 self.assertGreaterEqual(workflow["last_link_id"], max_link_id,
                                         f"{pathlib.Path(path).name}: last_link_id is stale")
 

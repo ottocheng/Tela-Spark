@@ -198,8 +198,11 @@ def resync_links(workflow, node):
         link[4] = index
         if entry.get("type"):
             link[5] = entry["type"]
-    if workflow.get("links"):
-        workflow["last_link_id"] = max(link[0] for link in workflow["links"])
+    # One counter numbers the links of the whole workflow, those inside subgraphs included.
+    inner_ids = [link["id"] for subgraph in (workflow.get("definitions") or {}).get("subgraphs", [])
+                 for link in subgraph.get("links", [])]
+    if workflow.get("links") or inner_ids:
+        workflow["last_link_id"] = max([link[0] for link in workflow.get("links", [])] + inner_ids)
 
 
 def _default_type(name):

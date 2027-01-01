@@ -733,11 +733,40 @@ class SamplerLatentPathsTest(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "did not"):
                 sampler_node.sample_h3(**self._base(), pass1_latent_out="tela_mc/a_p1.safetensors")
 
-    def test_latent_paths_are_empty_on_a_one_pass_render(self):
-        # The engine writes the two latents inside the refine, which a one-pass render never runs.
-        with patch.object(sampler_node, "generate_latent", return_value=self._rendered()):
+    def test_a_one_pass_render_writes_its_only_latent_for_the_next_clip(self):
+        # The engine writes the two latents inside the refine, which a one-pass render never runs. A
+        # 768P chain then carried nothing and every join was a cut, so the sampler writes the clip's
+        # only latent itself, in the form MC Build Canvas reads.
+        saved = {}
+
+        def save_file(data, path, metadata=None):
+            saved[path] = data
+            pathlib.Path(path).write_bytes(b"")
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(sampler_node, "generate_latent", return_value=self._rendered()), \
+                patch.object(sampler_node.folder_paths, "get_output_directory",
+                             return_value=folder, create=True), \
+                patch("safetensors.torch.save_file", side_effect=save_file):
             out = sampler_node.sample_h3(**self._base(upscaling=False, upscaling_width=0, upscaling_height=0),
-                                         pass1_latent_out="tela_mc/a_p1.safetensors")
+                                         pass1_latent_out="tela_mc/a_p1.safetensors",
+                                         pass2_latent_out="tela_mc/a_p2.safetensors")
+            written = (pathlib.Path(folder) / "tela_mc" / "a_p1.safetensors").resolve()
+        self.assertEqual(list(saved), [str(written)], "one file, the pass-1 latent, is written on a one-pass render")
+        self.assertEqual(set(saved[str(written)]), {"latent"})
+        self.assertEqual((tuple(saved[str(written)]["latent"].shape), saved[str(written)]["latent"].dtype),
+                         ((24, 12, 32, 20), torch.float32), "one clip as [c, t, h, w]")
+        self.assertTrue(torch.equal(saved[str(written)]["latent"], torch.ones((24, 12, 32, 20))))
+        self.assertEqual((out.args[3], out.args[4]), (str(written.resolve()), ""),
+                         "the pass-1 path is handed on; pass 2 has no latent on a one-pass render")
+
+    def test_no_latent_is_written_when_nothing_asked_for_it(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(sampler_node, "generate_latent", return_value=self._rendered()), \
+                patch.object(sampler_node.folder_paths, "get_output_directory",
+                             return_value=folder, create=True):
+            out = sampler_node.sample_h3(**self._base(upscaling=False, upscaling_width=0, upscaling_height=0))
+            self.assertEqual(list(pathlib.Path(folder).iterdir()), [])
         self.assertEqual(out.args[3:], ("", ""))
 
     def test_an_upscaling_canvas_without_a_mask_is_refused(self):

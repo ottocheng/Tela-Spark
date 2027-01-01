@@ -2,7 +2,7 @@
   "id": "a24fa3d9-ef64-4ed9-8a76-a863900a117d",
   "revision": 0,
   "last_node_id": 96,
-  "last_link_id": 159,
+  "last_link_id": 166,
   "nodes": [
     {
       "id": 5,
@@ -61,10 +61,10 @@
       ],
       "title": "Resolution",
       "widgets_values": [
-        "16:9 (2K) - 1920 x 1088"
+        "16:9 (768P) - 1344 x 768"
       ],
       "widgets_values_named": {
-        "preset": "16:9 (2K) - 1920 x 1088"
+        "preset": "16:9 (768P) - 1344 x 768"
       },
       "color": "#322",
       "bgcolor": "#533"
@@ -539,7 +539,7 @@
     },
     {
       "id": 12,
-      "type": "SaveVideo",
+      "type": "TelaSparkMotionContextSaveSegment",
       "pos": [
         1747.4248463660015,
         665.8048789947255
@@ -549,16 +549,28 @@
         325.33333333333337
       ],
       "flags": {},
-      "order": 27,
+      "order": 26,
       "mode": 0,
       "properties": {
-        "Node name for S&R": "SaveVideo"
+        "Node name for S&R": "TelaSparkMotionContextSaveSegment"
       },
       "inputs": [
         {
           "name": "video",
           "type": "VIDEO",
           "link": 142
+        },
+        {
+          "name": "pass1_latent_path",
+          "shape": 7,
+          "type": "STRING",
+          "link": 144
+        },
+        {
+          "name": "pass2_latent_path",
+          "shape": 7,
+          "type": "STRING",
+          "link": 145
         }
       ],
       "outputs": [
@@ -566,27 +578,35 @@
           "name": "video",
           "type": "VIDEO",
           "links": []
+        },
+        {
+          "name": "pass1_latent_path",
+          "type": "STRING",
+          "links": [
+            160
+          ]
+        },
+        {
+          "name": "pass2_latent_path",
+          "type": "STRING",
+          "links": [
+            161
+          ]
         }
       ],
       "title": "Save Clip 1",
       "widgets_values": [
-        "video/Tela_chain/clip_1",
-        "auto",
-        "auto",
-        "auto"
+        "video/Tela_chain/clip_1"
       ],
       "widgets_values_named": {
-        "filename_prefix": "video/Tela_chain/clip_1",
-        "format": "auto",
-        "format.codec": "auto",
-        "codec": "auto"
+        "filename_prefix": "video/Tela_chain/clip_1"
       },
       "color": "#233",
       "bgcolor": "#355"
     },
     {
       "id": 35,
-      "type": "SaveVideo",
+      "type": "TelaSparkMotionContextSaveSegment",
       "pos": [
         2142.8451900091877,
         665.8048789947255
@@ -596,16 +616,28 @@
         325.33333333333337
       ],
       "flags": {},
-      "order": 30,
+      "order": 29,
       "mode": 0,
       "properties": {
-        "Node name for S&R": "SaveVideo"
+        "Node name for S&R": "TelaSparkMotionContextSaveSegment"
       },
       "inputs": [
         {
           "name": "video",
           "type": "VIDEO",
           "link": 148
+        },
+        {
+          "name": "pass1_latent_path",
+          "shape": 7,
+          "type": "STRING",
+          "link": 150
+        },
+        {
+          "name": "pass2_latent_path",
+          "shape": 7,
+          "type": "STRING",
+          "link": 151
         }
       ],
       "outputs": [
@@ -613,27 +645,35 @@
           "name": "video",
           "type": "VIDEO",
           "links": []
+        },
+        {
+          "name": "pass1_latent_path",
+          "type": "STRING",
+          "links": [
+            162
+          ]
+        },
+        {
+          "name": "pass2_latent_path",
+          "type": "STRING",
+          "links": [
+            163
+          ]
         }
       ],
       "title": "Save Clip 2",
       "widgets_values": [
-        "video/Tela_chain/clip_2",
-        "auto",
-        "auto",
-        "auto"
+        "video/Tela_chain/clip_2"
       ],
       "widgets_values_named": {
-        "filename_prefix": "video/Tela_chain/clip_2",
-        "format": "auto",
-        "format.codec": "auto",
-        "codec": "auto"
+        "filename_prefix": "video/Tela_chain/clip_2"
       },
       "color": "#233",
       "bgcolor": "#355"
     },
     {
       "id": 42,
-      "type": "SaveVideo",
+      "type": "TelaSparkMotionContextSaveSegment",
       "pos": [
         2538.2655336523712,
         665.8048789947255
@@ -646,13 +686,25 @@
       "order": 31,
       "mode": 0,
       "properties": {
-        "Node name for S&R": "SaveVideo"
+        "Node name for S&R": "TelaSparkMotionContextSaveSegment"
       },
       "inputs": [
         {
           "name": "video",
           "type": "VIDEO",
           "link": 152
+        },
+        {
+          "name": "pass1_latent_path",
+          "shape": 7,
+          "type": "STRING",
+          "link": null
+        },
+        {
+          "name": "pass2_latent_path",
+          "shape": 7,
+          "type": "STRING",
+          "link": null
         }
       ],
       "outputs": [
@@ -660,20 +712,24 @@
           "name": "video",
           "type": "VIDEO",
           "links": []
+        },
+        {
+          "name": "pass1_latent_path",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "pass2_latent_path",
+          "type": "STRING",
+          "links": []
         }
       ],
       "title": "Save Clip 3",
       "widgets_values": [
-        "video/Tela_chain/clip_3",
-        "auto",
-        "auto",
-        "auto"
+        "video/Tela_chain/clip_3"
       ],
       "widgets_values_named": {
-        "filename_prefix": "video/Tela_chain/clip_3",
-        "format": "auto",
-        "format.codec": "auto",
-        "codec": "auto"
+        "filename_prefix": "video/Tela_chain/clip_3"
       },
       "color": "#233",
       "bgcolor": "#355"
@@ -760,7 +816,7 @@
       ],
       "size": [
         830.184887866907,
-        581.9124104448149
+        568.4381031245807
       ],
       "flags": {},
       "order": 33,
@@ -824,6 +880,7 @@
           "link": 85
         }
       ],
+      "outputs": [],
       "title": "Set_ref_image",
       "widgets_values": [
         "ref_image"
@@ -860,6 +917,7 @@
           "link": 86
         }
       ],
+      "outputs": [],
       "title": "Set_voice",
       "widgets_values": [
         "voice"
@@ -896,6 +954,7 @@
           "link": 87
         }
       ],
+      "outputs": [],
       "title": "Set_lora",
       "widgets_values": [
         "lora"
@@ -932,6 +991,7 @@
           "link": 88
         }
       ],
+      "outputs": [],
       "title": "Set_upscaling_lora",
       "widgets_values": [
         "upscaling_lora"
@@ -956,7 +1016,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 28,
+      "order": 27,
       "mode": 0,
       "properties": {
         "Node name for S&R": "TelaSparkSet"
@@ -968,6 +1028,7 @@
           "link": 89
         }
       ],
+      "outputs": [],
       "title": "Set_latent",
       "widgets_values": [
         "latent"
@@ -1004,6 +1065,7 @@
           "link": 90
         }
       ],
+      "outputs": [],
       "title": "Set_clip_frames",
       "widgets_values": [
         "clip_frames"
@@ -1040,6 +1102,7 @@
           "link": 91
         }
       ],
+      "outputs": [],
       "title": "Set_carried_frames",
       "widgets_values": [
         "carried_frames"
@@ -1076,6 +1139,7 @@
           "link": 92
         }
       ],
+      "outputs": [],
       "title": "Set_seam_drop",
       "widgets_values": [
         "seam_drop"
@@ -1112,6 +1176,7 @@
           "link": 93
         }
       ],
+      "outputs": [],
       "title": "Set_motion_context",
       "widgets_values": [
         "motion_context"
@@ -1148,6 +1213,7 @@
           "link": 94
         }
       ],
+      "outputs": [],
       "title": "Set_upscaling",
       "widgets_values": [
         "upscaling"
@@ -1184,6 +1250,7 @@
           "link": 95
         }
       ],
+      "outputs": [],
       "title": "Set_upscaling_width",
       "widgets_values": [
         "upscaling_width"
@@ -1220,6 +1287,7 @@
           "link": 96
         }
       ],
+      "outputs": [],
       "title": "Set_upscaling_height",
       "widgets_values": [
         "upscaling_height"
@@ -1239,7 +1307,7 @@
       ],
       "size": [
         230,
-        66
+        98
       ],
       "flags": {
         "collapsed": false
@@ -1281,7 +1349,12 @@
           ]
         }
       ],
-      "title": "Clip 1 - Anchor Clip",
+      "widgets_values": [
+        "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_int8_convrot.safetensors"
+      ],
+      "widgets_values_named": {
+        "checkpoint": "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_int8_convrot.safetensors"
+      },
       "color": "#323",
       "bgcolor": "#535"
     },
@@ -1294,10 +1367,10 @@
       ],
       "size": [
         230,
-        122
+        146
       ],
       "flags": {},
-      "order": 26,
+      "order": 28,
       "mode": 0,
       "properties": {
         "previewExposures": []
@@ -1316,7 +1389,7 @@
           "widget": {
             "name": "latent_path"
           },
-          "link": 144
+          "link": 160
         },
         {
           "name": "upscaling_latent_path",
@@ -1325,7 +1398,7 @@
           "widget": {
             "name": "upscaling_latent_path"
           },
-          "link": 145
+          "link": 161
         }
       ],
       "outputs": [
@@ -1352,14 +1425,15 @@
           ]
         }
       ],
-      "title": "Clip 2 - Intermediate Clip",
       "widgets_values": [
         "",
-        ""
+        "",
+        "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_int8_convrot.safetensors"
       ],
       "widgets_values_named": {
         "latent_path": "",
-        "upscaling_latent_path": ""
+        "upscaling_latent_path": "",
+        "checkpoint": "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_int8_convrot.safetensors"
       },
       "color": "#323",
       "bgcolor": "#535"
@@ -1373,10 +1447,10 @@
       ],
       "size": [
         230,
-        82
+        106
       ],
       "flags": {},
-      "order": 29,
+      "order": 30,
       "mode": 0,
       "properties": {
         "previewExposures": []
@@ -1395,7 +1469,7 @@
           "widget": {
             "name": "latent_path"
           },
-          "link": 150
+          "link": 162
         },
         {
           "name": "upscaling_latent_path",
@@ -1404,7 +1478,7 @@
           "widget": {
             "name": "upscaling_latent_path"
           },
-          "link": 151
+          "link": 163
         }
       ],
       "outputs": [
@@ -1417,14 +1491,15 @@
           ]
         }
       ],
-      "title": "Clip 3 - Ending Clip",
       "widgets_values": [
         "",
-        ""
+        "",
+        "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_int8_convrot.safetensors"
       ],
       "widgets_values_named": {
         "latent_path": "",
-        "upscaling_latent_path": ""
+        "upscaling_latent_path": "",
+        "checkpoint": "Minimax-h3_SingularityV3_x_10ErosMaxRaw_ref2va_pruned_int8_convrot.safetensors"
       },
       "color": "#323",
       "bgcolor": "#535"
@@ -1663,6 +1738,118 @@
       "INT"
     ],
     [
+      155,
+      94,
+      0,
+      91,
+      0,
+      "STRING"
+    ],
+    [
+      142,
+      91,
+      2,
+      12,
+      0,
+      "VIDEO"
+    ],
+    [
+      148,
+      92,
+      2,
+      35,
+      0,
+      "VIDEO"
+    ],
+    [
+      152,
+      93,
+      0,
+      42,
+      0,
+      "VIDEO"
+    ],
+    [
+      144,
+      91,
+      0,
+      12,
+      1,
+      "STRING"
+    ],
+    [
+      145,
+      91,
+      1,
+      12,
+      2,
+      "STRING"
+    ],
+    [
+      150,
+      92,
+      0,
+      35,
+      1,
+      "STRING"
+    ],
+    [
+      151,
+      92,
+      1,
+      35,
+      2,
+      "STRING"
+    ],
+    [
+      157,
+      95,
+      0,
+      92,
+      0,
+      "STRING"
+    ],
+    [
+      160,
+      12,
+      1,
+      92,
+      1,
+      "STRING"
+    ],
+    [
+      161,
+      12,
+      2,
+      92,
+      2,
+      "STRING"
+    ],
+    [
+      159,
+      96,
+      0,
+      93,
+      0,
+      "STRING"
+    ],
+    [
+      162,
+      35,
+      1,
+      93,
+      1,
+      "STRING"
+    ],
+    [
+      163,
+      35,
+      2,
+      93,
+      2,
+      "STRING"
+    ],
+    [
       3,
       6,
       0,
@@ -1695,92 +1882,12 @@
       "VIDEO"
     ],
     [
-      155,
-      94,
-      0,
-      91,
-      0,
-      "STRING"
-    ],
-    [
-      144,
-      91,
-      0,
-      92,
-      1,
-      "STRING"
-    ],
-    [
-      145,
-      91,
-      1,
-      92,
-      2,
-      "STRING"
-    ],
-    [
-      157,
-      95,
-      0,
-      92,
-      0,
-      "STRING"
-    ],
-    [
-      150,
-      92,
-      0,
-      93,
-      1,
-      "STRING"
-    ],
-    [
-      151,
-      92,
-      1,
-      93,
-      2,
-      "STRING"
-    ],
-    [
-      142,
-      91,
-      2,
-      12,
-      0,
-      "VIDEO"
-    ],
-    [
-      148,
-      92,
-      2,
-      35,
-      0,
-      "VIDEO"
-    ],
-    [
-      152,
-      93,
-      0,
-      42,
-      0,
-      "VIDEO"
-    ],
-    [
       84,
       43,
       0,
       44,
       0,
       "VIDEO"
-    ],
-    [
-      159,
-      96,
-      0,
-      93,
-      0,
-      "STRING"
     ]
   ],
   "groups": [
@@ -1853,7 +1960,7 @@
         "state": {
           "lastGroupId": 9,
           "lastNodeId": 96,
-          "lastLinkId": 159,
+          "lastLinkId": 166,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -1886,8 +1993,20 @@
               154
             ],
             "pos": [
-              -59.99998346327891,
-              907.9695587434911
+              -60.000040018853326,
+              907.9695456243551
+            ]
+          },
+          {
+            "id": "d88a68f3-db49-4d21-a615-d37acad04378",
+            "name": "checkpoint",
+            "type": "COMBO",
+            "linkIds": [
+              164
+            ],
+            "pos": [
+              -60.000040018853326,
+              931.9695322847373
             ]
           }
         ],
@@ -1902,7 +2021,7 @@
             "localized_name": "pass1_latent_path",
             "pos": [
               2228.183648627796,
-              903.9695488214529
+              903.9695522941684
             ]
           },
           {
@@ -1915,7 +2034,7 @@
             "localized_name": "pass2_latent_path",
             "pos": [
               2228.183648627796,
-              923.9695157480216
+              923.9695389545477
             ]
           },
           {
@@ -1928,7 +2047,7 @@
             "localized_name": "VIDEO",
             "pos": [
               2228.183648627796,
-              943.9695157480216
+              943.969525614927
             ]
           }
         ],
@@ -1943,10 +2062,10 @@
             ],
             "size": [
               713.5144440625818,
-              1674
+              1202
             ],
             "flags": {},
-            "order": 11,
+            "order": 10,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkRef2VASampler"
@@ -1957,6 +2076,15 @@
                 "name": "samples",
                 "type": "LATENT",
                 "link": 97
+              },
+              {
+                "localized_name": "model",
+                "name": "checkpoint",
+                "type": "COMBO",
+                "widget": {
+                  "name": "checkpoint"
+                },
+                "link": 164
               },
               {
                 "localized_name": "upscaling",
@@ -2411,7 +2539,7 @@
               190
             ],
             "flags": {},
-            "order": 13,
+            "order": 11,
             "mode": 0,
             "properties": {
               "Node name for S&R": "CreateVideo"
@@ -2469,7 +2597,7 @@
               60
             ],
             "flags": {},
-            "order": 1,
+            "order": 0,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2478,7 +2606,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "LATENT",
                 "links": [
                   97
                 ]
@@ -2504,7 +2632,7 @@
               60
             ],
             "flags": {},
-            "order": 2,
+            "order": 1,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2513,7 +2641,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "BOOLEAN",
                 "links": [
                   98
                 ]
@@ -2539,7 +2667,7 @@
               60
             ],
             "flags": {},
-            "order": 3,
+            "order": 2,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2548,7 +2676,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   99
                 ]
@@ -2574,7 +2702,7 @@
               60
             ],
             "flags": {},
-            "order": 4,
+            "order": 3,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2583,7 +2711,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   100
                 ]
@@ -2609,7 +2737,7 @@
               60
             ],
             "flags": {},
-            "order": 5,
+            "order": 4,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2618,7 +2746,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "TELA_SPARK_LORA_STACK",
                 "links": [
                   101
                 ]
@@ -2644,7 +2772,7 @@
               60
             ],
             "flags": {},
-            "order": 6,
+            "order": 5,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2653,7 +2781,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "IMAGE",
                 "links": [
                   102
                 ]
@@ -2679,7 +2807,7 @@
               60
             ],
             "flags": {},
-            "order": 7,
+            "order": 6,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2688,7 +2816,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "AUDIO",
                 "links": [
                   103
                 ]
@@ -2714,7 +2842,7 @@
               60
             ],
             "flags": {},
-            "order": 8,
+            "order": 7,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2723,7 +2851,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "TELA_SPARK_LORA_STACK",
                 "links": [
                   104
                 ]
@@ -2749,7 +2877,7 @@
               60
             ],
             "flags": {},
-            "order": 9,
+            "order": 8,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2758,7 +2886,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "BOOLEAN",
                 "links": [
                   105
                 ]
@@ -2784,7 +2912,7 @@
               60
             ],
             "flags": {},
-            "order": 10,
+            "order": 9,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -2793,7 +2921,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   106
                 ]
@@ -2876,7 +3004,7 @@
             "origin_id": 59,
             "origin_slot": 0,
             "target_id": 10,
-            "target_slot": 1,
+            "target_slot": 2,
             "type": "BOOLEAN"
           },
           {
@@ -2884,7 +3012,7 @@
             "origin_id": 60,
             "origin_slot": 0,
             "target_id": 10,
-            "target_slot": 2,
+            "target_slot": 3,
             "type": "INT"
           },
           {
@@ -2892,7 +3020,7 @@
             "origin_id": 61,
             "origin_slot": 0,
             "target_id": 10,
-            "target_slot": 3,
+            "target_slot": 4,
             "type": "INT"
           },
           {
@@ -2900,7 +3028,7 @@
             "origin_id": 62,
             "origin_slot": 0,
             "target_id": 10,
-            "target_slot": 5,
+            "target_slot": 6,
             "type": "TELA_SPARK_LORA_STACK"
           },
           {
@@ -2908,7 +3036,7 @@
             "origin_id": 63,
             "origin_slot": 0,
             "target_id": 10,
-            "target_slot": 6,
+            "target_slot": 7,
             "type": "IMAGE"
           },
           {
@@ -2916,7 +3044,7 @@
             "origin_id": 64,
             "origin_slot": 0,
             "target_id": 10,
-            "target_slot": 12,
+            "target_slot": 13,
             "type": "AUDIO"
           },
           {
@@ -2924,7 +3052,7 @@
             "origin_id": 65,
             "origin_slot": 0,
             "target_id": 10,
-            "target_slot": 25,
+            "target_slot": 26,
             "type": "TELA_SPARK_LORA_STACK"
           },
           {
@@ -2964,8 +3092,16 @@
             "origin_id": -10,
             "origin_slot": 0,
             "target_id": 10,
-            "target_slot": 4,
+            "target_slot": 5,
             "type": "STRING"
+          },
+          {
+            "id": 164,
+            "origin_id": -10,
+            "origin_slot": 1,
+            "target_id": 10,
+            "target_slot": 1,
+            "type": "COMBO"
           }
         ],
         "extra": {}
@@ -2976,7 +3112,7 @@
         "state": {
           "lastGroupId": 9,
           "lastNodeId": 96,
-          "lastLinkId": 159,
+          "lastLinkId": 166,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -3009,8 +3145,8 @@
               156
             ],
             "pos": [
-              -60.00001000471556,
-              907.9695522941684
+              -60.0000059487499,
+              907.9695528349641
             ]
           },
           {
@@ -3023,8 +3159,8 @@
             "localized_name": "latent_path",
             "shape": 7,
             "pos": [
-              -60.00001000471556,
-              927.9695389545477
+              -60.0000059487499,
+              927.9695398558734
             ]
           },
           {
@@ -3037,8 +3173,20 @@
             "localized_name": "upscaling_latent_path",
             "shape": 7,
             "pos": [
-              -60.00001000471556,
-              947.969525614927
+              -60.0000059487499,
+              947.9695268767828
+            ]
+          },
+          {
+            "id": "9eead6b2-20a8-43ba-9e97-4d77ef633cf5",
+            "name": "checkpoint",
+            "type": "COMBO",
+            "linkIds": [
+              165
+            ],
+            "pos": [
+              -60.0000059487499,
+              971.9695193056466
             ]
           }
         ],
@@ -3094,10 +3242,10 @@
             ],
             "size": [
               713,
-              1674
+              1202
             ],
             "flags": {},
-            "order": 15,
+            "order": 14,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkRef2VASampler"
@@ -3108,6 +3256,15 @@
                 "name": "samples",
                 "type": "LATENT",
                 "link": 107
+              },
+              {
+                "localized_name": "model",
+                "name": "checkpoint",
+                "type": "COMBO",
+                "widget": {
+                  "name": "checkpoint"
+                },
+                "link": 165
               },
               {
                 "localized_name": "upscaling",
@@ -3475,7 +3632,7 @@
               226
             ],
             "flags": {},
-            "order": 13,
+            "order": 12,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkMotionContextCanvasLatent"
@@ -3582,7 +3739,7 @@
               130
             ],
             "flags": {},
-            "order": 14,
+            "order": 13,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkMotionContextMask"
@@ -3659,7 +3816,7 @@
               146
             ],
             "flags": {},
-            "order": 16,
+            "order": 15,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkMotionContextTrim"
@@ -3755,7 +3912,7 @@
               190
             ],
             "flags": {},
-            "order": 17,
+            "order": 16,
             "mode": 0,
             "properties": {
               "Node name for S&R": "CreateVideo"
@@ -3813,7 +3970,7 @@
               60
             ],
             "flags": {},
-            "order": 1,
+            "order": 0,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -3822,7 +3979,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "LATENT",
                 "links": [
                   107
                 ]
@@ -3848,7 +4005,7 @@
               60
             ],
             "flags": {},
-            "order": 2,
+            "order": 1,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -3857,7 +4014,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "BOOLEAN",
                 "links": [
                   108
                 ]
@@ -3883,7 +4040,7 @@
               60
             ],
             "flags": {},
-            "order": 3,
+            "order": 2,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -3892,7 +4049,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   109
                 ]
@@ -3918,7 +4075,7 @@
               60
             ],
             "flags": {},
-            "order": 4,
+            "order": 3,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -3927,7 +4084,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   110
                 ]
@@ -3953,7 +4110,7 @@
               60
             ],
             "flags": {},
-            "order": 5,
+            "order": 4,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -3962,7 +4119,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "TELA_SPARK_LORA_STACK",
                 "links": [
                   111
                 ]
@@ -3988,7 +4145,7 @@
               60
             ],
             "flags": {},
-            "order": 6,
+            "order": 5,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -3997,7 +4154,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "IMAGE",
                 "links": [
                   112
                 ]
@@ -4023,7 +4180,7 @@
               60
             ],
             "flags": {},
-            "order": 7,
+            "order": 6,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -4032,7 +4189,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "AUDIO",
                 "links": [
                   113
                 ]
@@ -4058,7 +4215,7 @@
               60
             ],
             "flags": {},
-            "order": 8,
+            "order": 7,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -4067,7 +4224,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "TELA_SPARK_LORA_STACK",
                 "links": [
                   114
                 ]
@@ -4093,7 +4250,7 @@
               60
             ],
             "flags": {},
-            "order": 9,
+            "order": 8,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -4102,7 +4259,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   115,
                   118
@@ -4129,7 +4286,7 @@
               60
             ],
             "flags": {},
-            "order": 10,
+            "order": 9,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -4138,7 +4295,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   116,
                   119,
@@ -4166,7 +4323,7 @@
               60
             ],
             "flags": {},
-            "order": 11,
+            "order": 10,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -4175,7 +4332,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "BOOLEAN",
                 "links": [
                   117,
                   120,
@@ -4203,7 +4360,7 @@
               60
             ],
             "flags": {},
-            "order": 12,
+            "order": 11,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -4212,7 +4369,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   123
                 ]
@@ -4391,7 +4548,7 @@
             "origin_id": 69,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 1,
+            "target_slot": 2,
             "type": "BOOLEAN"
           },
           {
@@ -4399,7 +4556,7 @@
             "origin_id": 70,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 2,
+            "target_slot": 3,
             "type": "INT"
           },
           {
@@ -4407,7 +4564,7 @@
             "origin_id": 71,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 3,
+            "target_slot": 4,
             "type": "INT"
           },
           {
@@ -4415,7 +4572,7 @@
             "origin_id": 72,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 5,
+            "target_slot": 6,
             "type": "TELA_SPARK_LORA_STACK"
           },
           {
@@ -4423,7 +4580,7 @@
             "origin_id": 73,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 6,
+            "target_slot": 7,
             "type": "IMAGE"
           },
           {
@@ -4431,7 +4588,7 @@
             "origin_id": 74,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 12,
+            "target_slot": 13,
             "type": "AUDIO"
           },
           {
@@ -4439,7 +4596,7 @@
             "origin_id": 75,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 25,
+            "target_slot": 26,
             "type": "TELA_SPARK_LORA_STACK"
           },
           {
@@ -4447,7 +4604,7 @@
             "origin_id": 14,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 27,
+            "target_slot": 28,
             "type": "STRING"
           },
           {
@@ -4455,7 +4612,7 @@
             "origin_id": 14,
             "origin_slot": 1,
             "target_id": 32,
-            "target_slot": 28,
+            "target_slot": 29,
             "type": "STRING"
           },
           {
@@ -4463,7 +4620,7 @@
             "origin_id": 15,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 29,
+            "target_slot": 30,
             "type": "STRING"
           },
           {
@@ -4479,7 +4636,7 @@
             "origin_id": -10,
             "origin_slot": 0,
             "target_id": 32,
-            "target_slot": 4,
+            "target_slot": 5,
             "type": "STRING"
           },
           {
@@ -4497,6 +4654,14 @@
             "target_id": 14,
             "target_slot": 4,
             "type": "STRING"
+          },
+          {
+            "id": 165,
+            "origin_id": -10,
+            "origin_slot": 3,
+            "target_id": 32,
+            "target_slot": 1,
+            "type": "COMBO"
           }
         ],
         "extra": {}
@@ -4507,7 +4672,7 @@
         "state": {
           "lastGroupId": 9,
           "lastNodeId": 96,
-          "lastLinkId": 159,
+          "lastLinkId": 166,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -4540,8 +4705,8 @@
               158
             ],
             "pos": [
-              -60.00001000471556,
-              907.9695522941684
+              -60.0000059487499,
+              907.9695528349641
             ]
           },
           {
@@ -4554,8 +4719,8 @@
             "localized_name": "latent_path",
             "shape": 7,
             "pos": [
-              -60.00001000471556,
-              927.9695389545477
+              -60.0000059487499,
+              927.9695398558734
             ]
           },
           {
@@ -4568,8 +4733,20 @@
             "localized_name": "upscaling_latent_path",
             "shape": 7,
             "pos": [
-              -60.00001000471556,
-              947.969525614927
+              -60.0000059487499,
+              947.9695268767828
+            ]
+          },
+          {
+            "id": "d4947109-6a0c-432c-9978-a9ce628039ff",
+            "name": "checkpoint",
+            "type": "COMBO",
+            "linkIds": [
+              166
+            ],
+            "pos": [
+              -60.0000059487499,
+              971.9695193056466
             ]
           }
         ],
@@ -4599,10 +4776,10 @@
             ],
             "size": [
               713,
-              1674
+              1202
             ],
             "flags": {},
-            "order": 12,
+            "order": 11,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkRef2VASampler"
@@ -4613,6 +4790,15 @@
                 "name": "samples",
                 "type": "LATENT",
                 "link": 124
+              },
+              {
+                "localized_name": "model",
+                "name": "checkpoint",
+                "type": "COMBO",
+                "widget": {
+                  "name": "checkpoint"
+                },
+                "link": 166
               },
               {
                 "localized_name": "upscaling",
@@ -4976,7 +5162,7 @@
               226
             ],
             "flags": {},
-            "order": 13,
+            "order": 12,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkMotionContextCanvasLatent"
@@ -5083,7 +5269,7 @@
               130
             ],
             "flags": {},
-            "order": 14,
+            "order": 13,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkMotionContextMask"
@@ -5160,7 +5346,7 @@
               146
             ],
             "flags": {},
-            "order": 15,
+            "order": 14,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkMotionContextTrim"
@@ -5247,7 +5433,7 @@
               190
             ],
             "flags": {},
-            "order": 16,
+            "order": 15,
             "mode": 0,
             "properties": {
               "Node name for S&R": "CreateVideo"
@@ -5305,7 +5491,7 @@
               60
             ],
             "flags": {},
-            "order": 1,
+            "order": 0,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5314,7 +5500,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "LATENT",
                 "links": [
                   124
                 ]
@@ -5340,7 +5526,7 @@
               60
             ],
             "flags": {},
-            "order": 2,
+            "order": 1,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5349,7 +5535,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "BOOLEAN",
                 "links": [
                   125
                 ]
@@ -5375,7 +5561,7 @@
               60
             ],
             "flags": {},
-            "order": 3,
+            "order": 2,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5384,7 +5570,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   126
                 ]
@@ -5410,7 +5596,7 @@
               60
             ],
             "flags": {},
-            "order": 4,
+            "order": 3,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5419,7 +5605,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   127
                 ]
@@ -5445,7 +5631,7 @@
               60
             ],
             "flags": {},
-            "order": 5,
+            "order": 4,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5454,7 +5640,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "TELA_SPARK_LORA_STACK",
                 "links": [
                   128
                 ]
@@ -5480,7 +5666,7 @@
               60
             ],
             "flags": {},
-            "order": 6,
+            "order": 5,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5489,7 +5675,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "IMAGE",
                 "links": [
                   129
                 ]
@@ -5515,7 +5701,7 @@
               60
             ],
             "flags": {},
-            "order": 7,
+            "order": 6,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5524,7 +5710,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "AUDIO",
                 "links": [
                   130
                 ]
@@ -5550,7 +5736,7 @@
               60
             ],
             "flags": {},
-            "order": 8,
+            "order": 7,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5559,7 +5745,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "TELA_SPARK_LORA_STACK",
                 "links": [
                   131
                 ]
@@ -5585,7 +5771,7 @@
               60
             ],
             "flags": {},
-            "order": 9,
+            "order": 8,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5594,7 +5780,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   132,
                   135
@@ -5621,7 +5807,7 @@
               60
             ],
             "flags": {},
-            "order": 10,
+            "order": 9,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5630,7 +5816,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "INT",
                 "links": [
                   133,
                   136,
@@ -5658,7 +5844,7 @@
               60
             ],
             "flags": {},
-            "order": 11,
+            "order": 10,
             "mode": 0,
             "properties": {
               "Node name for S&R": "TelaSparkGet"
@@ -5667,7 +5853,7 @@
             "outputs": [
               {
                 "name": "*",
-                "type": "*",
+                "type": "BOOLEAN",
                 "links": [
                   134,
                   137,
@@ -5808,7 +5994,7 @@
             "origin_id": 81,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 1,
+            "target_slot": 2,
             "type": "BOOLEAN"
           },
           {
@@ -5816,7 +6002,7 @@
             "origin_id": 82,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 2,
+            "target_slot": 3,
             "type": "INT"
           },
           {
@@ -5824,7 +6010,7 @@
             "origin_id": 83,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 3,
+            "target_slot": 4,
             "type": "INT"
           },
           {
@@ -5832,7 +6018,7 @@
             "origin_id": 84,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 5,
+            "target_slot": 6,
             "type": "TELA_SPARK_LORA_STACK"
           },
           {
@@ -5840,7 +6026,7 @@
             "origin_id": 85,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 6,
+            "target_slot": 7,
             "type": "IMAGE"
           },
           {
@@ -5848,7 +6034,7 @@
             "origin_id": 86,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 12,
+            "target_slot": 13,
             "type": "AUDIO"
           },
           {
@@ -5856,7 +6042,7 @@
             "origin_id": 87,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 25,
+            "target_slot": 26,
             "type": "TELA_SPARK_LORA_STACK"
           },
           {
@@ -5864,7 +6050,7 @@
             "origin_id": 38,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 27,
+            "target_slot": 28,
             "type": "STRING"
           },
           {
@@ -5872,7 +6058,7 @@
             "origin_id": 38,
             "origin_slot": 1,
             "target_id": 37,
-            "target_slot": 28,
+            "target_slot": 29,
             "type": "STRING"
           },
           {
@@ -5880,7 +6066,7 @@
             "origin_id": 39,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 29,
+            "target_slot": 30,
             "type": "STRING"
           },
           {
@@ -5912,7 +6098,7 @@
             "origin_id": -10,
             "origin_slot": 0,
             "target_id": 37,
-            "target_slot": 4,
+            "target_slot": 5,
             "type": "STRING"
           },
           {
@@ -5930,6 +6116,14 @@
             "target_id": 38,
             "target_slot": 4,
             "type": "STRING"
+          },
+          {
+            "id": 166,
+            "origin_id": -10,
+            "origin_slot": 3,
+            "target_id": 37,
+            "target_slot": 1,
+            "type": "COMBO"
           }
         ],
         "extra": {}
@@ -5938,18 +6132,18 @@
   },
   "config": {},
   "extra": {
+    "frontendVersion": "1.62.3",
+    "VHS_latentpreview": false,
+    "VHS_latentpreviewrate": 0,
+    "VHS_MetadataImage": true,
+    "VHS_KeepIntermediate": true,
     "ds": {
       "scale": 0.505,
       "offset": [
         140,
         259
       ]
-    },
-    "frontendVersion": "1.62.3",
-    "VHS_latentpreview": false,
-    "VHS_latentpreviewrate": 0,
-    "VHS_MetadataImage": true,
-    "VHS_KeepIntermediate": true
+    }
   },
   "version": 0.4
 }

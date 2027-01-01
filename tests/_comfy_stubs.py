@@ -86,7 +86,7 @@ def install_comfy_stubs():
 
         @classmethod
         def Output(cls, name="", **kwargs):
-            return {"id": name, **kwargs}
+            return {"id": name, "type": cls.__name__, **kwargs}
 
     class _Autogrow(_Port):
         class _Template:
@@ -133,8 +133,46 @@ def install_comfy_stubs():
             self.ui = ui
             self.kwargs = kwargs
 
+    class _ClassProperty:
+        def __init__(self, fget):
+            self.fget = fget
+
+        def __get__(self, obj, owner):
+            return self.fget(owner)
+
     class ComfyNode:
         hidden = types.SimpleNamespace(prompt=None, unique_id=None, extra_pnginfo=None)
+        # ComfyUI caches schema fields on the node class, fills each in GET_SCHEMA only while it is
+        # None, and reads it through a class property. In miniature here: a subclass inherits whatever
+        # its base had filled and never refills it from its own schema unless it resets the caches.
+        _RETURN_TYPES = _OUTPUT_IS_LIST = _CATEGORY = None
+
+        @classmethod
+        def GET_SCHEMA(cls):
+            schema = cls.define_schema()
+            if cls._RETURN_TYPES is None:
+                cls._RETURN_TYPES = [port["type"] for port in schema.outputs]
+                cls._OUTPUT_IS_LIST = [False] * len(schema.outputs)
+                cls._CATEGORY = schema.category
+            return schema
+
+        @_ClassProperty
+        def RETURN_TYPES(cls):
+            if cls._RETURN_TYPES is None:
+                cls.GET_SCHEMA()
+            return cls._RETURN_TYPES
+
+        @_ClassProperty
+        def OUTPUT_IS_LIST(cls):
+            if cls._OUTPUT_IS_LIST is None:
+                cls.GET_SCHEMA()
+            return cls._OUTPUT_IS_LIST
+
+        @_ClassProperty
+        def CATEGORY(cls):
+            if cls._CATEGORY is None:
+                cls.GET_SCHEMA()
+            return cls._CATEGORY
 
     class ComfyExtension:
         async def on_load(self):
@@ -186,3 +224,29 @@ def install_comfy_stubs():
     comfy_api.latest = latest
     sys.modules.setdefault("comfy_api", comfy_api)
     sys.modules.setdefault("comfy_api.latest", latest)
+
+    # Core Save Video, which MC: Save segment extends: the same schema shape and the same contract, a
+    # `video` output and the UI result. The saving itself is ComfyUI's code, not this pack's.
+    class SaveVideo(ComfyNode):
+        @classmethod
+        def define_schema(cls):
+            return Schema(node_id="SaveVideo", display_name="Save Video", category="video",
+                          inputs=[io_mod.Video.Input("video"),
+                                  io_mod.String.Input("filename_prefix", default="video/ComfyUI"),
+                                  {"id": "format", "type": "Combo"},
+                                  {"id": "codec", "type": "Combo", "optional": True, "hidden": True}],
+                          outputs=[io_mod.Video.Output("video")],
+                          hidden=["prompt", "extra_pnginfo"], is_output_node=True)
+
+        @classmethod
+        def execute(cls, video, filename_prefix, format, codec=None):
+            nodes_video.saved.append((video, filename_prefix, format, codec))
+            return NodeOutput(video, ui={"images": ["saved"]})
+
+    nodes_video = types.ModuleType("comfy_extras.nodes_video")
+    nodes_video.SaveVideo = SaveVideo
+    nodes_video.saved = []
+    comfy_extras = types.ModuleType("comfy_extras")
+    comfy_extras.nodes_video = nodes_video
+    sys.modules.setdefault("comfy_extras", comfy_extras)
+    sys.modules.setdefault("comfy_extras.nodes_video", nodes_video)

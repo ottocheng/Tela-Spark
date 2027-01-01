@@ -1,7 +1,8 @@
 from comfy_api.latest import ComfyExtension
 
 from .motion_context_node import (TelaMotionContextCanvasLatent, TelaMotionContextMask,
-                                  TelaMotionContextSaveLatent, TelaMotionContextTrim)
+                                  TelaMotionContextSaveLatent, TelaMotionContextSaveSegment,
+                                  TelaMotionContextTrim)
 from .nodes import TelaAddLoRA
 from .resolution_node import TelaResolution
 from .runtime_node import TelaCheckRuntime, register_routes
@@ -18,7 +19,7 @@ class TelaExtension(ComfyExtension):
         return [TelaFL2VASampler, TelaRef2VASampler, TelaCheckRuntime, TelaAddLoRA,
                 TelaResolution,
                 TelaMotionContextCanvasLatent, TelaMotionContextMask, TelaMotionContextTrim,
-                TelaMotionContextSaveLatent]
+                TelaMotionContextSaveLatent, TelaMotionContextSaveSegment]
 
 
 async def comfy_entrypoint():
