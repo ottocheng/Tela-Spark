@@ -1,6 +1,7 @@
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
 import pathlib
 import sys
@@ -9,6 +10,9 @@ import unittest
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+import _workflow  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("resync_workflows", ROOT / "scripts" / "resync_workflows.py")
 resync_workflows = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(resync_workflows)
@@ -108,17 +112,30 @@ class ResyncWorkflowsTest(unittest.TestCase):
         self.assertEqual(node["widgets_values"], ["", ""])
         self.assertEqual(node["widgets_values_named"], {"latent_path": "", "video_path": ""})
 
-    def test_a_widget_the_node_gained_gets_a_typed_input_with_its_widget_marker(self):
-        # ComfyUI keeps an input a typed widget only when it carries its widget marker; without one it
-        # comes up as a bare socket with nothing to type into.
+    def test_a_widget_the_node_gained_gets_no_input_until_it_is_linked(self):
+        # The editor lists a widget's input only once it is linked; a new widget needs its value in the two
+        # lists and nothing else.
         node = {
             "type": "TelaSparkMotionContextCanvasLatent",
             "inputs": [{"localized_name": "frames", "name": "frames", "type": "INT", "widget": {"name": "frames"}, "link": None}],
             "widgets_values": [39], "widgets_values_named": {"frames": 39},
         }
-        resync_workflows.resync_node(node, ["frames", "video_path"], {"video_path": ""})
-        self.assertEqual(node["inputs"][1], {"localized_name": "video_path", "name": "video_path", "type": "STRING",
-                                             "widget": {"name": "video_path"}, "link": None})
+        report = resync_workflows.resync_node(node, ["frames", "video_path"], {"video_path": ""})
+        self.assertEqual(report, (0, []))
+        self.assertEqual(node["inputs"], [{"localized_name": "frames", "name": "frames", "type": "INT", "widget": {"name": "frames"}, "link": None}])
+        self.assertEqual(node["widgets_values"], [39, ""])
+        self.assertEqual(node["widgets_values_named"], {"frames": 39, "video_path": ""})
+
+    def test_an_unlinked_widget_the_editor_left_out_is_not_written_back(self):
+        # A workflow saved from the editor lists only the linked widget inputs. Writing the others back
+        # would make every such save "out of line", and the editor would drop them again at the next one.
+        node = {"type": "TelaSparkAddLoRA", "inputs": [{"name": "stack", "type": "TELA_SPARK_LORA_STACK", "link": 4}],
+                "widgets_values": ["l.safetensors", 0.4, "branch"], "widgets_values_named": {"lora": "l.safetensors", "strength": 0.4, "apply_mode": "branch"}}
+        before = json.loads(json.dumps(node))
+        report = resync_workflows.resync_node(node, ["lora", "strength", "apply_mode", "stack"],
+                                              {"lora": "none", "strength": 1, "apply_mode": "branch"})
+        self.assertEqual(report, (1, []))
+        self.assertEqual(node, before)
 
     def test_a_widget_input_saved_without_its_type_or_marker_is_repaired(self):
         node = {
@@ -169,10 +186,42 @@ class ResyncWorkflowsTest(unittest.TestCase):
                                          {"frames": 39, "tail_frames": 22, "enabled": True})
         self.assertEqual(node["widgets_values"], [1, 22, False])
 
+    def test_a_named_value_for_an_input_that_became_a_socket_is_dropped(self):
+        # Upscaling Canvas Latent was a widget and is a socket now. Its stale named value sat in the
+        # middle of the positional list and shifted every widget after it to the wrong widget.
+        node = {"inputs": [], "widgets_values": ["tela_mc/a_p2.safetensors", "", 1.0],
+                "widgets_values_named": {"pass2_latent_out": "tela_mc/a_p2.safetensors",
+                                         "upscaling_canvas_latent": "", "canvas_strength": 1.0}}
+        order = ["pass2_latent_out", "upscaling_canvas_latent", "canvas_strength"]
+        report = resync_workflows.resync_node(node, order, {"pass2_latent_out": "", "canvas_strength": 1.0},
+                                              widgets=["pass2_latent_out", "canvas_strength"])
+        self.assertEqual(report, (0, ["upscaling_canvas_latent"]))
+        self.assertEqual(list(node["widgets_values_named"]), ["pass2_latent_out", "canvas_strength"])
+        self.assertEqual(node["widgets_values"], ["tela_mc/a_p2.safetensors", 1.0])
+        # The socket itself is an input, saved as a bare socket rather than a widget's; the two widgets
+        # are not listed until they are linked.
+        self.assertEqual([entry["name"] for entry in node["inputs"]], ["upscaling_canvas_latent"])
+        self.assertNotIn("widget", node["inputs"][0])
+
+    def test_control_after_generate_is_written_once(self):
+        # The schema's widget list already carries control_after_generate after seed; inserting it
+        # again left the positional list one entry long and shifted every widget after seed.
+        node = {"inputs": [], "widgets_values": ["m", 4, 1.0, 66, "fixed"],
+                "widgets_values_named": {"checkpoint": "m", "steps": 4, "denoise": 1.0, "seed": 66,
+                                         "control_after_generate": "fixed"}}
+        order = ["checkpoint", "steps", "denoise", "seed", "control_after_generate", "upscaling"]
+        resync_workflows.resync_node(node, order, {"checkpoint": "m", "steps": 4, "denoise": 1.0, "seed": 66,
+                                                   "control_after_generate": "fixed", "upscaling": False},
+                                     widgets=order)
+        self.assertEqual(node["widgets_values"], ["m", 4, 1.0, 66, "fixed", False])
+        self.assertEqual(node["widgets_values"][-1], False)
+
     def test_node_schemas_record_each_widgets_saved_type(self):
         canvas = resync_workflows.node_schemas()["TelaSparkMotionContextCanvasLatent"]
         self.assertEqual(canvas["types"], {"frames": "INT", "tail_frames": "INT", "enabled": "BOOLEAN",
-                                           "geiru_drop": "BOOLEAN", "video_path": "STRING"})
+                                           "geiru_drop": "BOOLEAN", "video_path": "STRING",
+                                           "latent_path": "STRING",
+                                           "upscaling_latent_path": "STRING"})
 
     def test_port_default_survives_an_empty_combo(self):
         self.assertIsNone(resync_workflows._port_default({"type": "Combo", "options": []}))
@@ -207,8 +256,10 @@ class ResyncWorkflowsTest(unittest.TestCase):
     def test_node_schemas_record_each_widgets_default(self):
         schemas = resync_workflows.node_schemas()
         canvas = schemas["TelaSparkMotionContextCanvasLatent"]
-        self.assertEqual(canvas["widgets"][-1], "video_path")
+        self.assertEqual(canvas["widgets"][-1], "upscaling_latent_path")
         self.assertEqual(canvas["defaults"]["video_path"], "")
+        self.assertEqual(canvas["defaults"]["latent_path"], "")
+        self.assertEqual(canvas["defaults"]["upscaling_latent_path"], "")
 
     def test_live_schema_covers_pack_nodes_and_has_no_spark_tau(self):
         schema = resync_workflows.live_schema()
@@ -226,75 +277,311 @@ class ExampleWorkflowTest(unittest.TestCase):
     def load(self, path):
         return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
 
+    def top_fed(self, workflow):
+        links = [tuple(link[:6]) for link in workflow["links"]]
+        return lambda node, name: _workflow.fed(workflow, workflow["nodes"], links, None, node, name)
+
     def test_the_mc_column_carries_pins_and_trims_one_number_and_follows_the_canvas(self):
         """One number says how many frames the previous clip lends: the canvas carries it, the mask pins it
         and trim takes it off the saved video. The mask and trim also follow the canvas node's output, so a
         clip with no previous latent, or the switch off, renders plain: nothing pinned, nothing trimmed.
-        And the MC nodes take the clip's length from the same node the empty latent does."""
+        And the MC nodes take the clip's length from the same node the empty latent does. A chain has a
+        column per clip, inside its own subgraph or at the top level: every column is checked."""
         for path in resync_workflows.DEFAULT_TARGETS:
             workflow = self.load(path)
-            nodes = {node["id"]: node for node in workflow["nodes"]}
-            mc = {node["type"].removeprefix("TelaSparkMotionContext"): node for node in nodes.values()
-                  if node["type"].startswith("TelaSparkMotionContext")}
-            if "CanvasLatent" not in mc:
-                continue
+            length = next(node for node in _workflow.nodes(workflow) if node["type"] == "EmptyMiniMaxH3LatentAV")
+            for scope_nodes, scope_links, _groups, subgraph in _workflow.scopes(workflow):
+                fed = lambda node, name: _workflow.fed(workflow, scope_nodes, scope_links, subgraph, node, name)
+                kinds = ("TelaSparkMotionContextCanvasLatent", "TelaSparkMotionContextMask",
+                         "TelaSparkMotionContextTrim", "TelaSparkRef2VASampler", "TelaSparkFL2VASampler")
+                by_kind = {kind: [node for node in scope_nodes if node["type"] == kind] for kind in kinds}
+                canvases = by_kind[kinds[0]]
+                if not canvases:
+                    continue
+                with self.subTest(workflow=pathlib.Path(path).name, scope=(subgraph or {}).get("name", "top level")):
+                    self.assertEqual(len(by_kind[kinds[1]]), len(canvases))
+                    self.assertGreaterEqual(len(by_kind[kinds[2]]), len(canvases))
+                    for canvas in canvases:
+                        follows = lambda candidates, name: [  # noqa: E731
+                            node for node in candidates if (fed(node, name) or (None,))[0] is canvas]
+                        mask, trim = follows(by_kind[kinds[1]], "canvas_latent_path"), follows(by_kind[kinds[2]], "canvas_latent_path")
+                        self.assertEqual((len(mask), len(trim)), (1, 1))
+                        mask, trim = mask[0], trim[0]
+                        carried = fed(canvas, "tail_frames")[0]["id"]
+                        self.assertEqual(fed(mask, "pin_frames")[0]["id"], carried)
+                        self.assertEqual(fed(trim, "trim_frames")[0]["id"], carried)
+                        self.assertEqual(fed(mask, "frames"), fed(canvas, "frames"))
+                        self.assertEqual(fed(canvas, "frames"), _workflow.fed_any(workflow, length, "length"))
+                        sampler = next(s for s in by_kind[kinds[3]] + by_kind[kinds[4]]
+                                       if (fed(s, "canvas_latent") or (None,))[0] is canvas)
+                        self.assertEqual(fed(sampler, "upscaling_canvas_latent"), (canvas, 1))
+
+    def test_the_example_nodes_do_not_overlap_and_each_group_holds_its_own_nodes(self):
+        """The examples are the first thing a user sees: every node on its own patch of canvas as the editor
+        draws it, and the groups a clean partition of the graph. The editor draws a node's title bar 30 px
+        above its box, and a source badge ("Tela-Spark" on this pack's nodes) 21 px above that, so those count
+        as part of the node; a collapsed node is its title bar alone. A node belongs to the group its
+        position lies in, which is the editor's rule, and is drawn whole inside it."""
+        for path in resync_workflows.DEFAULT_TARGETS:
+            workflow = self.load(path)
+            for scope_nodes, _links, groups, subgraph in _workflow.scopes(workflow):
+                drawn = [(node.get("title") or node["type"], node["pos"], _workflow.drawn(node)) for node in scope_nodes]
+                # A group is saved as [x, y, width, height].
+                group_boxes = [(group.get("title"), (group["bounding"][0], group["bounding"][1],
+                                                    group["bounding"][0] + group["bounding"][2],
+                                                    group["bounding"][1] + group["bounding"][3])) for group in groups]
+
+                def apart(a, b):
+                    return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+
+                def holds(box, pos):
+                    return box[0] <= pos[0] <= box[2] and box[1] <= pos[1] <= box[3]
+
+                with self.subTest(workflow=pathlib.Path(path).name, scope=(subgraph or {}).get("name", "top level")):
+                    for (title_a, _pa, a), (title_b, _pb, b) in itertools.combinations(drawn, 2):
+                        self.assertTrue(apart(a, b), f"nodes {title_a!r} and {title_b!r} overlap")
+                    for (title_a, a), (title_b, b) in itertools.combinations(group_boxes, 2):
+                        self.assertTrue(apart(a, b), f"groups {title_a!r} and {title_b!r} overlap")
+                    for title, pos, box in drawn:
+                        owners = [group_box for _group_title, group_box in group_boxes if holds(group_box, pos)]
+                        self.assertEqual(len(owners), 1, f"node {title!r} is in groups {owners}")
+                        if owners:
+                            left, top, right, bottom = box
+                            self.assertTrue(holds(owners[0], (left, top)) and holds(owners[0], (right, bottom)),
+                                            f"node {title!r} is drawn across its group's border")
+
+                    for title, group_box in group_boxes:
+                        self.assertTrue(any(holds(group_box, pos) for _t, pos, _b in drawn), f"group {title!r} holds no node")
+
+    def test_the_chain_example_opens_on_one_screen(self):
+        """At the saved zoom the whole front page fits what a 1920x1080 editor leaves free, measured in its
+        own page: right of the 56 px sidebar, below the toolbar (window y 104), above the bottom bar (window
+        y 985) and left of the Job Queue popover (x 1562). The canvas sits at window y 16, and the editor
+        draws with the zoom and then the offset, so a graph point lands at zoom * (point + offset)."""
+        workflow = self.load(resync_workflows.DEFAULT_TARGETS[0])
+        scale, (offset_x, offset_y) = workflow["extra"]["ds"]["scale"], workflow["extra"]["ds"]["offset"]
+        boxes = [_workflow.drawn(node) for node in workflow["nodes"]]
+        boxes += [(g["bounding"][0], g["bounding"][1], g["bounding"][0] + g["bounding"][2], g["bounding"][1] + g["bounding"][3]) for g in workflow["groups"]]
+        window = lambda x, y: (scale * (x + offset_x), 16 + scale * (y + offset_y))   # noqa: E731
+        left, top = window(min(box[0] for box in boxes), min(box[1] for box in boxes))
+        right, bottom = window(max(box[2] for box in boxes), max(box[3] for box in boxes))
+        self.assertGreaterEqual(left, 56, "right of the sidebar")
+        self.assertGreaterEqual(top, 104, "below the toolbar")
+        self.assertLessEqual(right, 1562, "left of the Job Queue popover")
+        self.assertLessEqual(bottom, 985, "above the bottom bar")
+
+    def test_the_ref2va_example_is_a_three_clip_chain_past_fifteen_seconds(self):
+        """One Run renders three clips, each pinned to the latents of the one before, and joins them. The front
+        page shows every node a user supplies or receives; three blocks fold away only what renders a clip, and
+        the shared values reach the clips by name through twelve Set nodes."""
+        workflow = self.load(resync_workflows.DEFAULT_TARGETS[0])
+        top = self.top_fed(workflow)
+        by_id = {node["id"]: node for node in workflow["nodes"]}
+        # The owner names and renames the blocks; they are told apart by what they carry: the anchor
+        # takes only its prompt, each later clip also takes the latents of the one before.
+        placed = [instance for _definition, instance in _workflow.subgraphs(workflow)]
+        clips = [next(instance for instance in placed if not any(entry["name"] == "latent_path" for entry in instance["inputs"]))]
+        by_link = {link[0]: link for link in workflow["links"]}
+        while len(clips) < 3:
+            previous = clips[-1]
+            clips.append(next(instance for instance in placed if any(
+                entry["name"] == "latent_path" and by_link[entry["link"]][1] == previous["id"] for entry in instance["inputs"])))
+        self.assertEqual([entry["name"] for entry in clips[0]["inputs"]], ["prompt"])
+        # Nothing a user supplies or receives hides inside a block; a block folds away only what renders a clip.
+        user_facing = {"LoadImage", "LoadAudio", "SaveVideo", "ConcatenateVideo", "TelaSparkResolution", "TelaSparkAddLoRA",
+                       "ComfyMathExpression", "EmptyMiniMaxH3LatentAV", "PrimitiveBoolean", "PrimitiveFloat", "PrimitiveInt",
+                       "PrimitiveStringMultiline"}
+        inside = {node["type"] for definition, _instance in _workflow.subgraphs(workflow) for node in definition["nodes"]}
+        self.assertTrue(user_facing <= {node["type"] for node in workflow["nodes"]}, "an input or output node is missing from the front page")
+        self.assertEqual(inside, {"TelaSparkGet", "TelaSparkRef2VASampler", "TelaSparkMotionContextCanvasLatent",
+                                  "TelaSparkMotionContextMask", "TelaSparkMotionContextTrim", "CreateVideo"})
+        top_links = workflow["links"]
+        self.assertEqual(len(top_links), 30, "twelve to the Sets, four among the inputs, three prompts into their clips, two latent paths per join, three segments to their saves, three into the join and the film")
+        sets = {node["id"]: node for node in workflow["nodes"] if node["type"] == "TelaSparkSet"}
+        self.assertEqual(len(sets), 12, "the Sets live at the top level: a Get inside a block reads a Set in its own graph or an ancestor")
+        feeds = {sets[link[3]]["widgets_values"][0]: by_id[link[1]] for link in top_links if link[3] in sets}
+        self.assertEqual(len(feeds), 12, "each Set is fed by a node of the front page")
+        self.assertTrue({node["type"] for node in feeds.values()} <= user_facing)
+        self.assertEqual((feeds["ref_image"]["type"], feeds["voice"]["type"]), ("LoadImage", "LoadAudio"))
+        self.assertEqual((feeds["lora"]["widgets_values_named"]["strength"], feeds["upscaling_lora"]["widgets_values_named"]["strength"]), (0.4, 0.8))
+        self.assertEqual(feeds["clip_frames"]["type"], "ComfyMathExpression")
+        self.assertFalse(any(link[1] in sets for link in top_links), "a Set feeds nothing by wire: the clips read it by name")
+
+        def output_slot(instance, name):
+            return next(index for index, output in enumerate(instance["outputs"]) if output["name"] == name)
+
+        def inner_source(instance, name):
+            """The (node, slot) inside `instance` that feeds its output `name`: the walker follows a block's
+            output to the node inside, so that is what a wire out of a block resolves to."""
+            definition = next(definition for definition, candidate in _workflow.subgraphs(workflow) if candidate is instance)
+            link = next(link for link in definition["links"] if str(link["target_id"]) == "-20" and link["target_slot"] == output_slot(instance, name))
+            return next(node for node in definition["nodes"] if str(node["id"]) == str(link["origin_id"])), link["origin_slot"]
+
+        for earlier, later in zip(clips, clips[1:]):
+            self.assertEqual([entry["name"] for entry in later["inputs"]], ["prompt", "latent_path", "upscaling_latent_path"])
+            # The links are what make clip N+1 wait for clip N: each canvas takes the latents the
+            # engine wrote for the clip before, one per pass.
+            self.assertEqual(top(later, "latent_path"), inner_source(earlier, "pass1_latent_path"))
+            self.assertEqual(top(later, "upscaling_latent_path"), inner_source(earlier, "pass2_latent_path"))
+            definition = next(definition for definition, instance in _workflow.subgraphs(workflow) if instance is later)
+            links = [tuple(link[key] for key in ("id", "origin_id", "origin_slot", "target_id", "target_slot", "type")) for link in definition["links"]]
+            inside = lambda node, name: _workflow.fed(workflow, definition["nodes"], links, definition, node, name)  # noqa: E731
+            canvas = next(node for node in definition["nodes"] if node["type"] == "TelaSparkMotionContextCanvasLatent")
+            sampler = next(node for node in definition["nodes"] if node["type"] == "TelaSparkRef2VASampler")
+            self.assertEqual(inside(canvas, "latent_path"), inner_source(earlier, "pass1_latent_path"))
+            self.assertEqual(inside(canvas, "upscaling_latent_path"), inner_source(earlier, "pass2_latent_path"))
+            self.assertEqual(inside(sampler, "upscaling_canvas_latent"), (canvas, 1))
+        join = next(node for node in workflow["nodes"] if node["type"] == "ConcatenateVideo")
+        saves = {node["widgets_values_named"]["filename_prefix"]: node for node in workflow["nodes"] if node["type"] == "SaveVideo"}
+        for number, name in enumerate(("videos.video0", "videos.video1", "videos.video2"), 1):
+            self.assertEqual(top(join, name), inner_source(clips[number - 1], "VIDEO"))
+            self.assertEqual(top(saves[f"video/Tela_chain/clip_{number}"], "video"), inner_source(clips[number - 1], "VIDEO"), "each segment is saved on the front page")
+        self.assertEqual(top(saves["video/Tela_chain/film"], "video"), (join, 0))
+        self.assertEqual(len(saves), 4)
+        # Each clip's prompt is a node of the front page, wired into the block, and in the order of the chain.
+        for number, (clip, fragment) in enumerate(zip(clips, ("the first of three", "the second of three", "the last of three")), 1):
+            prompt = top(clip, "prompt")
+            self.assertEqual(prompt[0]["type"], "PrimitiveStringMultiline")
+            self.assertEqual(prompt[0].get("title"), f"Prompt {number} ({'anchor' if number == 1 else 'continuation'})")
+            self.assertIn(fragment, prompt[0]["widgets_values"][0])
+            sampler = next(node for definition, instance in _workflow.subgraphs(workflow) if instance is clip
+                           for node in definition["nodes"] if node["type"] == "TelaSparkRef2VASampler")
+            self.assertEqual(_workflow.fed_any(workflow, sampler, "prompt"), prompt, "the sampler reads its block's prompt input")
+
+        everything = list(_workflow.nodes(workflow))
+        samplers = [node for node in everything if node["type"] == "TelaSparkRef2VASampler"]
+        self.assertEqual(len(samplers), 3)
+        for sampler in samplers:
+            reads = lambda name: _workflow.fed_any(workflow, sampler, name)[0]  # noqa: E731
+            self.assertEqual(reads("ref_image_0")["type"], "LoadImage")
+            self.assertEqual(reads("ref_audio_0")["type"], "LoadAudio")
+            self.assertEqual(reads("lora_stack")["widgets_values_named"]["strength"], 0.4, "the turbo LoRA shapes pass 1")
+            self.assertEqual(reads("upscaling_lora_stack")["widgets_values_named"]["strength"], 0.8, "and again for pass 2")
+            self.assertEqual(reads("samples")["type"], "EmptyMiniMaxH3LatentAV")
+            self.assertEqual(reads("upscaling")["type"], "TelaSparkResolution")
+            named = sampler["widgets_values_named"]
+            self.assertEqual(named["video_shift"], 12)
+            self.assertRegex(named["pass1_latent_out"], r"^tela_mc/tela_chain_clip\d_p1\.safetensors$")
+            self.assertTrue(named["pass2_latent_out"].endswith(named["pass1_latent_out"].replace("_p1", "_p2")))
+        # Every Get reads a Set of the same name, and every Set is read.
+        sets = {node["widgets_values"][0] for node in everything if node["type"] == "TelaSparkSet"}
+        gets = {node["widgets_values"][0] for node in everything if node["type"] == "TelaSparkGet"}
+        self.assertEqual(gets, sets)
+        self.assertEqual(len(sets), 12)
+        # One seed for the whole chain, as in the accepted chains.
+        self.assertEqual(len({sampler["widgets_values_named"]["seed"] for sampler in samplers}), 1)
+        duration = next(node for node in everything if node["type"] == "PrimitiveFloat" and (node.get("title") or "").startswith("Clip"))
+        seconds = duration["widgets_values"][0]
+        # Three clips of `seconds`, each continuation losing the 22 carried frames it replays.
+        self.assertGreater(3 * seconds - 2 * 22 / 24, 15, "the film must run past MiniMax H3's 15 s limit")
+        # The anchor carries nothing. With no canvas wired, the trim node trims `trim_frames` off the
+        # head too, so the first run of this example lost 22 frames of the opening.
+        anchor_trim = next(node for node in everything if node.get("title") == "MC Trim 1")
+        # The editor lists an input only once it is linked, so on the anchor it is absent or unlinked.
+        trim_frames = next((entry for entry in anchor_trim["inputs"] if entry["name"] == "trim_frames"), None)
+        self.assertTrue(trim_frames is None or trim_frames["link"] is None)
+        self.assertEqual(anchor_trim["widgets_values_named"]["trim_frames"], 0)
+        # The seam cut still reaches it: the earlier clip of a join drops its re-covered tail.
+        self.assertEqual(_workflow.fed_any(workflow, anchor_trim, "tail_frames")[0]["type"], "PrimitiveInt")
+        self.assertFalse(next(node for node in everything if node["type"] == "TelaSparkMotionContextMask")["widgets_values_named"]["ramp"])
+
+    def test_nothing_dead_is_left_inside_a_block(self):
+        """A node inside a block whose outputs feed nothing still goes to the server in every Run, and
+        editing it changes nothing. Moving the prompts to the front page left the old prompt node in each
+        clip."""
+        workflow = self.load(resync_workflows.DEFAULT_TARGETS[0])
+        for definition, _instance in _workflow.subgraphs(workflow):
+            dead = [node.get("title") or node["type"] for node in definition["nodes"]
+                    if node.get("outputs") and not any(output.get("links") for output in node["outputs"])]
+            self.assertEqual(dead, [], f"a node of {definition['name']} feeds nothing")
+
+    def test_a_get_reads_a_set_in_its_own_graph_or_at_the_top_level_never_in_a_sibling_block(self):
+        """The editor's Set/Get lookup stops at the Get's own graph and its ancestors. The first block layout
+        kept the Sets inside the inputs block, and every Get-fed input of all three samplers was missing from
+        the Run prompt. The walker keeps the same rule, so that layout cannot come back unnoticed."""
+        workflow = self.load(resync_workflows.DEFAULT_TARGETS[0])
+        continuations = [definition for definition, instance in _workflow.subgraphs(workflow)
+                         if any(entry["name"] == "latent_path" for entry in instance["inputs"])]
+        voice = next(node for node in workflow["nodes"] if node["type"] == "TelaSparkSet" and node["widgets_values"][0] == "voice")
+        workflow["nodes"].remove(voice)
+        home, sibling = continuations
+        home["nodes"].append(voice)
+        video = next(node for node in home["nodes"] if node["type"] == "CreateVideo")
+        home["links"].append({"id": 9001, "origin_id": video["id"], "origin_slot": 0, "target_id": voice["id"], "target_slot": 0, "type": "VIDEO"})
+        voice["inputs"][0]["link"] = 9001
+        for definition, is_home in ((home, True), (sibling, False)):
+            sampler = next(node for node in definition["nodes"] if node["type"] == "TelaSparkRef2VASampler")
+            if is_home:
+                self.assertIs(_workflow.fed_any(workflow, sampler, "ref_audio_0")[0], video, "a Set in the Get's own graph is found")
+            else:
+                with self.assertRaises(LookupError, msg="a Set in a sibling block is invisible to the editor too"):
+                    _workflow.fed_any(workflow, sampler, "ref_audio_0")
+
+    def test_the_examples_use_no_node_outside_this_pack_and_comfyui_core(self):
+        """The examples were built on a ComfyUI with thirty custom-node packs installed. A node borrowed
+        from any of them would be missing on a fresh clone, so every type an example contains is accounted
+        for: this pack's (its Set and Get included) or ComfyUI core's."""
+        core = {"LoadImage", "LoadAudio", "ComfyMathExpression", "ConcatenateVideo", "CreateVideo", "SaveVideo",
+                "EmptyMiniMaxH3LatentAV", "ResolutionSelector", "PrimitiveBoolean", "PrimitiveFloat", "PrimitiveInt",
+                "PrimitiveStringMultiline"}
+        for path in resync_workflows.DEFAULT_TARGETS:
+            workflow = self.load(path)
+            definitions = {definition["id"] for definition, _instance in _workflow.subgraphs(workflow)}
+            types = {node["type"] for node in _workflow.nodes(workflow)} - definitions
             with self.subTest(workflow=pathlib.Path(path).name):
-                def fed(node, name):
-                    entry = next(e for e in node["inputs"] if e["name"] == name)
-                    return nodes[next(link[1] for link in workflow["links"] if link[0] == entry["link"])]["id"]
+                self.assertEqual(types - {t for t in types if t.startswith("TelaSpark")} - core, set(),
+                                 "a node a fresh clone cannot provide")
 
-                self.assertEqual(fed(mc["Mask"], "canvas_latent_path"), mc["CanvasLatent"]["id"])
-                self.assertEqual(fed(mc["Trim"], "canvas_latent_path"), mc["CanvasLatent"]["id"])
-                carried = fed(mc["CanvasLatent"], "tail_frames")
-                self.assertEqual(fed(mc["Mask"], "pin_frames"), carried)
-                self.assertEqual(fed(mc["Trim"], "trim_frames"), carried)
-                self.assertEqual(fed(mc["Mask"], "frames"), fed(mc["CanvasLatent"], "frames"))
-                length = next(n for n in nodes.values() if n["type"] == "EmptyMiniMaxH3LatentAV")
-                self.assertEqual(fed(mc["CanvasLatent"], "frames"), fed(length, "length"))
-
-    def test_every_pack_nodes_inputs_follow_the_schema_order(self):
-        """Every Tela node's saved input list is rebuilt from the schema, samplers included, so a
-        link's slot never depends on where an older save put an input."""
+    def test_every_pack_nodes_inputs_match_the_schema(self):
+        """Every input a Tela node has saved is one of the node's schema inputs, listed once, samplers included.
+        The editor lists a widget's input only once it is linked, so a workflow saved from the editor holds
+        fewer inputs than one written by resync; both are in line. A link's slot is checked separately."""
         schemas = resync_workflows.node_schemas()
         for path in resync_workflows.DEFAULT_TARGETS:
             workflow = self.load(path)
-            for node in workflow["nodes"]:
+            for node in _workflow.nodes(workflow):
                 schema = schemas.get(node.get("type"))
                 if schema is None:
                     continue
-                with self.subTest(workflow=pathlib.Path(path).name, node=node["id"], type=node["type"]):
-                    self.assertEqual([entry["name"] for entry in node.get("inputs", [])], schema["inputs"])
+                with self.subTest(workflow=pathlib.Path(path).name, node=node.get("title") or node["id"], type=node["type"]):
+                    names = [entry["name"] for entry in node.get("inputs", [])]
+                    self.assertEqual(len(names), len(set(names)), "an input listed twice")
+                    self.assertFalse(set(names) - set(schema["inputs"]), "an input the node does not have")
+                    self.assertFalse(set(schema["inputs"]) - set(schema["widgets"]) - set(names), "a socket input is missing")
 
     def test_every_link_target_slot_names_the_input_owning_that_link(self):
         schemas = resync_workflows.live_schema()
         for path in resync_workflows.DEFAULT_TARGETS:
             workflow = self.load(path)
-            nodes = {node["id"]: node for node in workflow["nodes"]}
-            for link in workflow["links"]:
-                link_id, _, _, target_id, target_slot, link_type = link
-                with self.subTest(workflow=pathlib.Path(path).name, link=link_id):
-                    inputs = nodes[target_id].get("inputs", [])
-                    self.assertLess(target_slot, len(inputs),
-                                    f"link {link_id} target slot {target_slot} is out of range")
-                    entry = inputs[target_slot]
-                    self.assertEqual(entry.get("link"), link_id)
-                    if nodes[target_id].get("type") in schemas and entry.get("type"):
-                        self.assertEqual(entry.get("type"), link_type)
-            max_link_id = max(link[0] for link in workflow["links"])
-            self.assertGreaterEqual(workflow["last_link_id"], max_link_id,
-                                    f"{pathlib.Path(path).name}: last_link_id is stale")
+            for scope_nodes, scope_links, _groups, subgraph in _workflow.scopes(workflow):
+                nodes = {str(node["id"]): node for node in scope_nodes}
+                # -10 and -20 are a subgraph's own input and output nodes, not saved with it.
+                for link_id, _origin, _origin_slot, target_id, target_slot, link_type in scope_links:
+                    if str(target_id) in ("-10", "-20"):
+                        continue
+                    with self.subTest(workflow=pathlib.Path(path).name, scope=(subgraph or {}).get("name", "top"), link=link_id):
+                        inputs = nodes[str(target_id)].get("inputs", [])
+                        self.assertLess(target_slot, len(inputs), f"link {link_id} target slot {target_slot} is out of range")
+                        entry = inputs[target_slot]
+                        self.assertEqual(entry.get("link"), link_id)
+                        if nodes[str(target_id)].get("type") in schemas and entry.get("type"):
+                            self.assertEqual(entry.get("type"), link_type)
+            if workflow["links"]:
+                max_link_id = max(link[0] for link in workflow["links"])
+                self.assertGreaterEqual(workflow["last_link_id"], max_link_id,
+                                        f"{pathlib.Path(path).name}: last_link_id is stale")
 
     def test_every_tela_node_named_widgets_match_its_schema(self):
         schemas = resync_workflows.node_schemas()
         for path in resync_workflows.DEFAULT_TARGETS:
             workflow = self.load(path)
-            for node in workflow["nodes"]:
+            for node in _workflow.nodes(workflow):
                 schema = schemas.get(node.get("type"))
                 if schema is None:
                     continue
                 widgets = schema["widgets"]
                 named = node.get("widgets_values_named")
-                with self.subTest(workflow=pathlib.Path(path).name, node=node.get("id"),
+                with self.subTest(workflow=pathlib.Path(path).name, node=node.get("title") or node.get("id"),
                                   type=node.get("type")):
                     if named is None:
                         continue

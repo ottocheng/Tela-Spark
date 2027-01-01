@@ -8,7 +8,7 @@ every link across BY NAME.
 
 It also drops widgets a node no longer has (on 25 Dec 2026, `spark_tau` from the samplers; on 27 Dec
 2026, `latent_path` from the canvas node) from the saved values, and gives a widget the node gained
-its default and a properly typed, marked input. ComfyUI restores widget
+its default in both value lists; its input is listed only once it is linked. ComfyUI restores widget
 values by position, so the widget has to go from the named values, the input list and the positional
 array together; left in any of them, every later value shifts by one.
 
@@ -53,7 +53,12 @@ def _pack_node_classes():
 
 def node_schemas():
     """Each pack node's real input order, widget order, widget defaults and saved socket types, taken
-    from the nodes themselves."""
+    from the nodes themselves.
+
+    The input order is the node's declaration order. The editor lists a node's inputs as object_info
+    does, required ones before optional ones, so a workflow the editor has saved shows that order
+    instead; links are matched by name, so both load.
+    """
     schemas = {}
     for node_class in _pack_node_classes():
         schema = node_class.define_schema()
@@ -86,13 +91,15 @@ def live_schema():
     return {node_id: schema["inputs"] for node_id, schema in node_schemas().items()}
 
 
-def drop_removed_widgets(node, order):
-    """Drop named widget values whose input no longer exists and put the rest in schema order."""
+def drop_removed_widgets(node, order, widgets=None):
+    """Drop named widget values whose input no longer exists or is a socket now, and put the rest in
+    schema order. `order` lists the inputs; `widgets`, when given, the ones that are still widgets."""
     named, positional = node.get("widgets_values_named"), node.get("widgets_values")
     dropped = []
     if isinstance(named, dict):
         aligned = isinstance(positional, list) and len(positional) == len(named)
-        for name in [key for key in named if key not in order and key != "control_after_generate"]:
+        keep = set(order if widgets is None else widgets) | {"control_after_generate"}
+        for name in [key for key in named if key not in keep]:
             index = list(named).index(name)
             del named[name]
             if aligned and index < len(positional):
@@ -107,7 +114,7 @@ def drop_removed_widgets(node, order):
     return dropped
 
 
-def add_new_widgets(node, order, defaults):
+def add_new_widgets(node, order, defaults, widgets=None):
     """Give a widget the node gained its default, in schema order, in both value lists."""
     named, positional = node.get("widgets_values_named"), node.get("widgets_values")
     if not isinstance(named, dict):
@@ -119,8 +126,8 @@ def add_new_widgets(node, order, defaults):
     for name in order:
         if name not in named and name in defaults:
             named[name] = defaults[name]
-    widgets = [name for name in order if name in named]
-    if "control_after_generate" in named:
+    widgets = [name for name in (order if widgets is None else widgets) if name in named]
+    if "control_after_generate" in named and "control_after_generate" not in widgets:
         widgets.insert(widgets.index("seed") + 1 if "seed" in widgets else len(widgets), "control_after_generate")
     ordered = {name: named[name] for name in widgets + [name for name in named if name not in widgets]}
     if list(ordered) != list(named):
@@ -130,14 +137,7 @@ def add_new_widgets(node, order, defaults):
         positional[:] = [named[name] for name in widgets]
 
 
-def _widget_entry(name, port_types, names):
-    """A widget's input the way ComfyUI saves it: typed, named as the node displays it, and marked as the
-    widget's own socket."""
-    return {"localized_name": names.get(name, name), "name": name, "type": port_types.get(name) or _default_type(name),
-            "widget": {"name": name}, "link": None}
-
-
-def resync_node(node, order, defaults=None, types=None, names=None):
+def resync_node(node, order, defaults=None, types=None, names=None, widgets=None):
     """Bring one pack node in line with `order`.
 
     Returns (links carried, widgets dropped), or None when a link sits on a socket that no longer
@@ -154,14 +154,18 @@ def resync_node(node, order, defaults=None, types=None, names=None):
     if set(links) - set(order):
         return None
 
-    dropped = drop_removed_widgets(node, order)
-    add_new_widgets(node, order, defaults)
+    dropped = drop_removed_widgets(node, order, widgets)
+    add_new_widgets(node, order, defaults, widgets)
     rebuilt = []
     for name in order:
         item = saved.get(name)
         if item is None:
-            rebuilt.append(_widget_entry(name, port_types, names) if name in defaults
-                           else {"name": name, "type": _default_type(name), "link": None})
+            if name in defaults:
+                # The editor lists a widget's input only once it is linked, and drops it again when the
+                # link goes: its value lives in the two value lists. A workflow saved from the editor
+                # therefore holds fewer inputs than this used to write, and is in line all the same.
+                continue
+            rebuilt.append({"name": name, "type": _default_type(name), "link": None})
             continue
         entry, renamed = item
         if renamed:
@@ -235,7 +239,8 @@ def main():
             schema = schemas.get(node.get("type"))
             if schema is None:
                 continue
-            report = resync_node(node, schema["inputs"], schema["defaults"], schema["types"], schema["names"])
+            report = resync_node(node, schema["inputs"], schema["defaults"], schema["types"], schema["names"],
+                                 schema["widgets"])
             if report is None:
                 print(f"  !! {os.path.basename(path)}: {node['type']} has links on sockets that no longer exist; "
                       "left untouched")

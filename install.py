@@ -298,6 +298,22 @@ def _verify_runtime(runtime, env):
           flush=True)
 
 
+def _example_nodes(graph):
+    """Every node of a saved workflow, including those inside its subgraph definitions."""
+    yield from graph.get("nodes", [])
+    for subgraph in (graph.get("definitions") or {}).get("subgraphs", []):
+        yield from subgraph.get("nodes", [])
+
+
+def _examples(root):
+    """(filename, graph) for every bundled example workflow that parses."""
+    for path in sorted((root / "example_workflow").glob("*.json")):
+        try:
+            yield path.name, json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+
+
 def _example_requirements(root):
     """The model files the bundled example workflows name, as (folder, filename) pairs.
 
@@ -305,12 +321,8 @@ def _example_requirements(root):
     examples actually ask for.
     """
     required = set()
-    for workflow in sorted((root / "example_workflow").glob("*.json")):
-        try:
-            graph = json.loads(workflow.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        for node in graph.get("nodes", []):
+    for _name, graph in _examples(root):
+        for node in _example_nodes(graph):
             named = node.get("widgets_values_named")
             if not isinstance(named, dict):
                 continue
@@ -362,10 +374,8 @@ def _warn_environment(root):
         else:
             print(f"[Tela-Spark]   model files for the examples: all {len(required)} found", flush=True)
 
-    example_inputs = [("example_workflow", name) for name in
-                      ("reference_image.png", "reference_last_frame.png")]
-    example_inputs.append(("assets", "example_voice.wav"))
-    missing_inputs = [f"{folder}/{name}" for folder, name in example_inputs
+    missing_inputs = [f"example_workflow/{name}" for name in
+                      ("reference_image.png", "reference_last_frame.png", "example_voice.wav")
                       if not (comfyui / "input" / name).is_file()]
     if missing_inputs:
         print(f"[Tela-Spark]   copy {' '.join(missing_inputs)} into {comfyui / 'input'} "

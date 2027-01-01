@@ -43,7 +43,7 @@ Two things make it more than a thin wrapper:
 | **Machine** | Linux **aarch64** with an NVIDIA GPU. On any other platform the installer does nothing and says so — use a runtime you already have. |
 | **Build tools** | `git`, **CMake 3.28 or newer** (upstream's `native/CMakeLists.txt` requires it), the CUDA toolkit (`nvcc`), and Ninja or make. |
 | **Runtime tools** | `ffmpeg` and `ffprobe` on the ComfyUI process's `PATH` — MC: Build Canvas reads the previous clip with them, and MC: Build mask writes its mask as an mp4. |
-| **ComfyUI** | Recent enough to ship `comfy_extras/nodes_minimax_h3.py` and `comfy_extras/nodes_resolution.py`. The bundled examples use `Empty MiniMax H3 AV Latent`, and only the FL2VA one uses ComfyUI's `Resolution Selector`; nothing else outside this pack. |
+| **ComfyUI** | Recent enough to ship `comfy_extras/nodes_minimax_h3.py` and `comfy_extras/nodes_resolution.py`. The bundled examples use `Empty MiniMax H3 AV Latent`, and only the FL2VA one uses ComfyUI's `Resolution Selector`. Built and tested on ComfyUI 0.49.0 with frontend 1.62.3; the examples use subgraphs and the pack's `Set`/`Get` nodes, which the frontend resolves. |
 | **Python** | 3.10 or newer. The pack adds no packages — `requirements.txt` lists no packages on purpose. Run the installer with the interpreter that runs ComfyUI. |
 | **Disk** | About 2.1 GB for the source tree and its build directory (2.0 GB of that is `tela/build`), plus ~100 MB for the installed runtime. |
 
@@ -69,8 +69,9 @@ What it does, in order:
 4. Copies the patched `engine.h` into the runtime and checks it declares ABI 5.
 5. Writes the engine patch's hash and the pinned commit into the runtime (`tela-spark-engine.txt`).
 6. Starts the runtime once (`bin/tela --version`) and requires it to report `abi v5`.
-7. Prints an environment report: ffmpeg, the two ComfyUI core modules, and which of the model files
-   the bundled examples name are missing.
+7. Prints an environment report: ffmpeg, the two ComfyUI core modules, which of the model files
+   the bundled examples name are missing, and which of the examples' input files are not in
+   ComfyUI's `input` folder yet.
 
 An existing runtime is reused only while it was built from the engine patch in this checkout. A
 runtime with no stamp or a different one is rebuilt, incrementally, because `tela/` and its build
@@ -129,7 +130,8 @@ H3 ABI 5 · CUDA initialized.
 ## Models
 
 Weights are **not** shipped. Put these in ComfyUI's normal model folders. The two bundled examples
-name exactly these files:
+name eight of these files; the ninth, the int8 video VAE, is the decoder the sampler selects by
+name whenever the video VAE is not an int8 build:
 
 | Slot | Folder | File | Size | Source |
 |---|---|---|---:|---|
@@ -138,13 +140,13 @@ name exactly these files:
 | Text encoder (Ref2VA example) | `text_encoders` | `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` | 15.69 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors) |
 | Text encoder (FL2VA example) | `text_encoders` | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | 27.14 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) |
 | Video VAE | `vae` | `minimax_h3_video_vae_fp16.safetensors` | 5.21 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors) |
-| Video VAE (int8 build — the decoder) | `vae` | `minimax_h3_video_vae_int8_convrot.safetensors` | ~2.7 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) |
-| Audio VAE | `vae` | `minimax_h3_audio_vae_fp32.safetensors` | 0.58 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors) |
+| Video VAE (int8 build — the decoder) | `vae` | `minimax_h3_video_vae_int8_convrot.safetensors` | 2.81 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) |
+| Audio VAE | `vae` | `minimax_h3_audio_vae_fp32.safetensors` | 0.61 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors) |
 | LoRA (Ref2VA example) | `loras` | `minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors` | 5.22 GB | [lightx2v/Minimax-H3-Turbo-Fusion](https://huggingface.co/lightx2v/Minimax-H3-Turbo-Fusion/resolve/main/pruned/minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors) |
 | LoRA (FL2VA example) | `loras` | `minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors` | 1.96 GB | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors) |
 
-`install.py --check` reads the two example workflows and names whichever of these are missing from
-ComfyUI's default model folders. Input-latent refinement on the ComfyUI side and `MC: Build Canvas`
+`install.py --check` reads the two example workflows, adds that decoder, and names whichever of
+these are missing from ComfyUI's default model folders. Input-latent refinement on the ComfyUI side and `MC: Build Canvas`
 both encode with ComfyUI's copy of the VAE and need the FP16 video VAE: `sampler_node.load_vae`
 raises if ComfyUI cannot load the selected VAE directly, which is the case for the int8 video VAE.
 
@@ -179,11 +181,18 @@ strip them — a partial LoRA loads, renders, and is subtly wrong.
 | **Tela-Spark Add LoRA** | `TelaSparkAddLoRA` | Appends one LoRA to a stack. Chain several. |
 | **Tela-Spark Resolution** | `TelaSparkResolution` | Picks one of five 768P or 2K presets, including `1:1 (768P) - 768 x 768`. Outputs `width`/`height` for pass 1 and `upscaling`, `upscaling_width`, `upscaling_height` for the sampler. |
 | **Tela-Spark Check Runtime** | `TelaSparkCheckRuntime` | Confirms the runtime starts and CUDA initialises. Run this first. |
-| **MC: Build Canvas** | `TelaSparkMotionContextCanvasLatent` | Re-encodes the carried frames of the previous clip's delivered video into the pin window of the next render. |
-| **MC: Build mask** | `TelaSparkMotionContextMask` | The mask that says which frames are pinned. |
-| **MC: Trim pinned head** | `TelaSparkMotionContextTrim` | Drops the pinned frames from the finished clip. |
+| **MC: Build Canvas** | `TelaSparkMotionContextCanvasLatent` | Copies the previous clip's latents into the pin window of the next render (`latent_path` for pass 1, `upscaling_latent_path` for pass 2), or re-encodes the carried frames of its delivered video (`video_path`) when it left none. Outputs a canvas for each pass. |
+| **MC: Build mask** | `TelaSparkMotionContextMask` | The mask that says which frames are pinned; the carried window is held at 0, an exact copy (`ramp` grades it 0→1 instead). |
+| **MC: Trim pinned head** | `TelaSparkMotionContextTrim` | Drops the pinned frames from the finished clip, and `tail_frames` from its end at a join. |
+| **MC: Save clip latent** | `TelaSparkMotionContextSaveLatent` | Writes the sampler's final latent under `output/tela_mc/`: the carry for a one-pass chain. On a two-pass render use the sampler's `Pass 1 Latent Out` / `Pass 2 Latent Out` instead. |
+| **Set** / **Get** | `TelaSparkSet` / `TelaSparkGet` | Pass a value by name instead of a wire: a `Get` takes the value of the `Set` of the same name, from its own graph first and then from the graphs that contain it, so a `Set` on the front page reaches every clip. Renaming a `Set` renames the `Get`s that read it. Pasting a `Set` together with its `Get`s keeps their names, and the pasted `Get`s then read the original `Set`: rename the pasted `Get`s, and the pasted `Set` to match. Both live in the browser only; the editor swaps each `Get` for the node behind its `Set` before a prompt is sent. |
 
-Both samplers output `video_latent` (LATENT), `audio` (AUDIO) and `images` (IMAGE).
+Both samplers output `video_latent` (LATENT), `audio` (AUDIO) and `images` (IMAGE), and on a
+two-pass render also `pass1_latent_path` and `pass2_latent_path` (STRING), the files a chain pins
+(see [Motion context](#motion-context)). Their remaining inputs — `gpu_limit`, `preload_codecs`,
+`prompt_neg`, `facefix`, `diff_diffusion`, `keyframe_until`, `cuda_graph`, `ref_mask`, `dwd_adapter`,
+`window_frames`, `window_overlap`, `window_rope`, `vae_tileshare` and `force_single_pass` — are not
+covered here; each carries its tooltip in the editor.
 
 ---
 
@@ -334,43 +343,89 @@ previous clip in as a guide video — and better:
 | first N frames | not in the output at all | literal, within VAE round-trip error |
 | seam | model re-synthesises, no guarantee | continuous |
 
-The chain carries the **delivered video**, brought back onto the pass-1 grid: a 2K two-pass render
-delivers refined frames, and a continuation has to start from those, not from the unrefined first
-pass.
+A chain carries each clip's **latents** into the next clip, one per pass: pass 1 pins the previous
+clip's first-pass latent, pass 2 pins its second-pass latent, the frames the viewer actually saw.
+The sampler writes both during a two-pass render and hands their paths on as outputs, so a chain is
+wired inside one graph and each clip waits for the one before it. That is the shipped Ref2VA
+example: three 10-second clips and the merged film from one Run.
 
 ```
-run N    Sampler ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo ─▶ writes <prefix>_00001_.mp4
-run N+1  type that path into MC Build Canvas . video_path
-         MC Build Canvas ─▶ canvas_latent_path ─┬─▶ Sampler . canvas_latent
-                                                ├─▶ MC Build mask . canvas_latent_path
-                                                └─▶ MC Trim pinned head . canvas_latent_path
+run N    Sampler ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo ─▶ writes clip N
+         Sampler . pass1_latent_out ─▶ engine writes output/tela_mc/<clip>_p1.safetensors
+         Sampler . pass2_latent_out ─▶ engine writes output/tela_mc/<clip>_p2.safetensors
+run N+1  Sampler N . pass1_latent_path ────────▶ MC Build Canvas . latent_path
+         Sampler N . pass2_latent_path ────────▶ MC Build Canvas . upscaling_latent_path
+         MC Build Canvas ─▶ canvas_latent_path ──────────────┬─▶ Sampler . canvas_latent
+                                                           ├─▶ MC Build mask . canvas_latent_path
+                                                           └─▶ MC Trim pinned head . canvas_latent_path
+         MC Build Canvas ─▶ upscaling_canvas_latent_path ─▶ Sampler . upscaling_canvas_latent
          MC Build mask ─▶ mask_path ─▶ Sampler . mask
          Sampler . images, audio ─▶ MC Trim pinned head ─▶ CreateVideo ─▶ SaveVideo
+         CreateVideo N ─▶ Concatenate Video ─▶ SaveVideo ─▶ the film
 ```
 
-`MC Build Canvas` takes the last carried frames of that video, resizes them to the pass-1 size and
-re-encodes them with the FP16 video VAE, and relocates the rows into the pin window of the new clip,
-writing a canvas-latent file the engine pins directly. Its `frames` must equal the sampler's latent
-length and its `tail_frames` must equal the mask's `pin_frames`, or the pinned rows land in the
-wrong place.
+Across graphs there is nothing to link, so the same paths are typed: set the sampler's
+`pass1_latent_out` / `pass2_latent_out` (a path relative to ComfyUI's output folder, or an absolute
+one inside it) and type
+the previous clip's files into `MC Build Canvas`.
+
+`MC Build Canvas` relocates rows: the previous clip's last carried latent rows go into the pin
+window of the new clip, and the rest of the canvas stays the empty latent. Its `frames` must equal
+the sampler's latent length and its `tail_frames` the mask's `pin_frames`, or the pinned rows land
+in the wrong place.
+
+**The engine copies the pass-2 canvas rows by position, so it has to be the canvas `MC Build Canvas`
+writes.** Fed the previous clip's raw `_p2` file, it pins that clip's *first* frames into the new
+clip: measured 4.56x the natural frame step, worse than no pin. Wire the canvas node's
+`upscaling_canvas_latent_path` output into the sampler's `Upscaling Canvas Latent`.
+
+**A saved latent beats a video.** `latent_path` takes the previous clip's first-pass latent, the
+file `pass1_latent_out` wrote, so the pin is byte-identical (measured mean abs `0.00000000` over
+every pinned row; a VAE round trip costs about 8 luma per link), and the pass-2 canvas pins what the
+viewer saw. `latent_path` wins when it and `video_path` are both set; `video_path` alone still
+works, for a clip that saved nothing.
 
 Rules that matter:
 
-- **Polarity is black / 0 = pin, white / 255 = sample.** The mask is an mp4, so it may vary per frame.
+- **Polarity is black / 0 = pin, white / 255 = sample.** The mask is an mp4, so it may vary per frame,
+  and a value between the two is a partial release: the engine denoises that row at a timestep of its
+  own and scales its velocity, so it keeps following the previous clip while the model works on it.
+  `MC Build mask` holds the carried window at 0 and can grade it 0→1 with `ramp`.
 - **Canvas length is the render's own frame count** — `17 × n + 5` — and `pin_frames` must equal
   the canvas node's `tail_frames`. The engine refuses a canvas built for another frame count.
-- **The canvas is the delivered video, on the pass-1 grid.** `video_path` on `MC Build Canvas`
-  takes the previous clip's saved mp4 (the trimmed one is fine: its tail is the clip's real tail).
-  The node reads the carried frames (plus 17 with the Geiru drop), rounded up to a whole number of
+
+- **With only a video, the canvas is the delivered video, on the pass-1 grid.** `video_path` takes
+  the previous clip's saved mp4 (the trimmed one is fine: its tail is the clip's real tail). The
+  node reads the carried frames (plus 17 with the Geiru drop), rounded up to a whole number of
   latent steps, resizes them to the pass-1 size for the clip's shape (`1344×768`, `768×1344` or
   `768×768`) and re-encodes them with ComfyUI's copy of the FP16 video VAE. The engine refuses a
   canvas on any other grid: a latent cannot be resized. A missing file carries nothing.
-- **At 2K the carried head is there to continue from, not to show.** Pass 1 pins the carried rows
-  exactly on the 768P grid and pass 2 pins them again, so the clip follows the previous one's exact
-  frames. A pinned row is never refined, so at 2K the head is the raw enlargement of the 768P rows
-  and decodes with faint contour lines; the frames generated after it are clean. That is why
-  `MC Trim` takes the head off. Refining the head instead was measured worse: two steps from denoise
-  0.5 re-draw the pose, and the generated frames follow the new one.
+
+- **Both passes pin.** Pass 1 pins the carried rows exactly on the 768P grid, and `MC Trim` takes
+  that head off the delivered clip. Pass 2 keeps the same mask and reads its pinned rows from
+  `upscaling_canvas_latent_path`, the previous clip's second-pass latent, so the head it holds is
+  the one on screen rather than an enlargement of the 768P rows. Measured on a 5-link chain, the
+  join fell from 2.14x / 2.34x / 4.59x the natural frame step (pass 1 pinned alone) to
+  **0.24x / 0.72x / 0.93x**, below one ordinary frame step. Without a pass-2 canvas the engine
+  still keeps the mask and pins the head to the upscaled 768P rows, a measured wash (join 1.92x
+  against 2.11x, whole-clip background 111 against 123 with the mask cleared): one more reason to
+  carry the `_p2`.
+- **The pin is held; `ramp` grades it.** `MC Build mask` keeps the carried window at 0, an exact
+  copy of the previous clip's rows. `ramp` grades it from 0 to 1 instead, so the model takes the
+  head over gradually. On moving footage the two measured indistinguishable (1.78x against 1.81x
+  the natural frame step). On an earlier cut of the example the graded head came back
+  redrawn: each join stepped 5.1-5.8 luma, 2.6-3.0x that film's own frame step, against 2.7-2.9
+  luma with the pin held. The pin does not make a join invisible: on the shipped example each
+  continuation starts darker than the clip before it ended (3.2 and 3.6 luma) and stays there,
+  where the graded head arrived 4-5 darker at once. The example holds the pin.
+- **A link that carries from `video_path` is a soft-background risk.** The VAE round trip costs the
+  detail in the carried rows, and the whole clip continues off that degraded head — measured on a
+  2K chain, one clip made from the previous mp4 dropped to background sharpness 5-6 over its 2.5-3.5 s
+  stretch (median 15 over the clip) while the three clips after it, made from `latent_path`, never
+  dropped below 9 and sat at a median of 22. Same prompt and seed, canvas source the only change:
+  the latent carry took that trough to 12-13. **Carry the latent end to end.** If the chain's first
+  clip predates the latent outputs, re-render that anchor with `pass1_latent_out` set and carry from
+  its `_p1` file, rather than carrying from its video.
 - **A cut is carried frames 0.** The clip then renders standalone, on its own timeline. With frames
   carried, open the prompt on the carried frame's framing — pinned frames are not a suggestion, and
   the model merges them with whatever the prompt describes. The prompt's clock starts at the carried
@@ -387,8 +442,43 @@ Rules that matter:
   end. H3's last frames are degraded and its motion winds down, which stiffens the motion after the
   join; 17 frames is one whole latent cycle, so the arithmetic stays exact.
 
-Carrying the previous run cannot be wired inside one graph (it would be a dependency cycle):
-`video_path` is a field you type the last run's path into, not a socket.
+- **Two latents come out of one render, and they are not interchangeable.** `pass1_latent_out`
+  writes, at the top of the refine, the latent **pass 1 sampled**, the 768P grid (`24, 72, 48, 84`
+  at 16:9, 26.6 MB): feed it to the next clip's `latent_path`. `pass2_latent_out` writes, after the
+  refine, the latent **pass 2 sampled**, on the upscaling grid (`24, 72, 68, 120`, 53.8 MB): feed it
+  to the next clip's `upscaling_latent_path`. Both take a path relative to ComfyUI's output folder,
+  or an absolute one inside it, and both are written only on a two-pass render. A latent cannot be
+  resized, so the engine refuses each one on the other's grid by name.
+
+- **The saved head repeats the previous clip, so leave `trim_frames` equal to the canvas node's
+  `tail_frames`, which is the mask's `pin_frames`.**
+  With `trim_frames = 0` the delivered clip begins with a replay of the previous clip's last 22
+  frames (measured MAE 16.6-18.9 against them with the 768P pin, 1.9-6.7 with the dual pin). The
+  head is a continuation anchor, not content.
+- **At a join, cut about 16 frames off the earlier clip's tail.** With 22 carried and the head
+  trimmed, the next clip's first delivered frame re-covers roughly the last 16 frames of the clip
+  before it: on two 5-clip chains 16 gave the lowest join step and 0 replayed them. So the earlier
+  clip of each seam sets `MC Trim . tail_frames` to 16 and the last clip leaves it at 0; the Ref2VA
+  example drives every trim from one Int node. Its film is 227 + 205 + 221 = 653 frames, 27.2 s.
+  The number was measured on 243-frame clips. If a join repeats or skips, measure it: find where
+  the next clip's first frame sits in the earlier one (`drop = len(A) - j0`) and cut there.
+- **Write each clip's prompt for the whole clip.** Timestamp every beat to the last frame, lock the
+  camera and the exposure, and time the dialogue to fill the clip. In the Ref2VA example the line
+  starts at 0.6 s on the anchor and at 1.2 s on a continuation (the carry takes the first 0.92 s)
+  and ends at 8.8 s.
+  An earlier cut of the example left one untimed sentence in a 10-second clip — about six seconds
+  for the model to fill, and the transcript came back as the scripted lines wrapped in gibberish
+  from 4.2 s — and its prompt let the camera "drift very slightly", which carried the face from
+  the centre to a sixth of the way in from the left edge by the end of the first clip. The
+  example's prompts are the pattern.
+
+
+Inside one graph the chain is ordinary wiring: sampler N's `pass1_latent_path` and
+`pass2_latent_path` feed clip N+1's `MC Build Canvas`, and those links are what make clip N+1 wait
+for clip N. Across graphs the same paths are typed; each is resolved inside ComfyUI's `output/`,
+`input/` or `temp/` folder. Submit the next clip only once the previous one's `_p1` and `_p2`
+exist: a file that is not there yet carries nothing. The sampler does raise when it asked the
+engine to write a latent and the file is missing afterwards.
 
 The canvas node decides, and the other two follow it. Mask and Trim take its `canvas_latent_path`
 output: when that is empty there is nothing to continue from, so no frame is pinned and none is
@@ -408,34 +498,92 @@ python scripts/wire_motion_context.py --dry-run my_workflow.json
 
 ---
 
+
+### Latent storage
+
+A latent is kept only until the clip it fed is accepted. Everything lives in **one folder**,
+`output/tela_mc/`, so a manual clean-up of `output/` catches the whole pile:
+
+```
+output/tela_mc/<clip>_p1.safetensors   pass 1, the 768P grid   (26.6 MB at 16:9, 243 frames)
+output/tela_mc/<clip>_p2.safetensors   pass 2, the 2K grid     (53.8 MB)
+```
+
+Set the sampler's `pass1_latent_out` / `pass2_latent_out` to those paths, relative to ComfyUI's
+output folder. A 3-clip chain keeping both latents per clip is 241 MB; accepted and pruned, 0.
+When a clip is signed off, record it and prune:
+
+```bash
+python scripts/prune_latents.py                        # report: per-clip size, accepted or pending
+python scripts/prune_latents.py --accept gsw9_sB_ext1  # mark a clip's latents accepted
+python scripts/prune_latents.py --delete-accepted      # dry run of what would be removed
+python scripts/prune_latents.py --delete-accepted --yes
+python scripts/prune_latents.py --delete-older 7 --yes  # also anything older than 7 days
+```
+
+`--accept` writes `tela_mc/manifest.jsonl`, the only record of what was accepted. Nothing is
+deleted without `--yes`. Whatever the flags, every latent of a project's newest clip stays, because
+the next link of a chain needs both of them, unless `--force` is passed. A latent written before the
+`_p1`/`_p2` naming carries no marker and is not a link of any chain, so `--delete-older` is what
+cleans those up. The script cannot see ComfyUI's queue: run it while nothing is rendering.
+
+---
+
 ## Example workflows
 
-- [TooT-Tela-Spark-Ref2VA](example_workflow/TooT-Tela-Spark-Ref2VA.json) — reference-to-video: the
-  reference picture and a voice reference, one spoken line, the 4-step turbo fusion LoRA, and a
-  motion-context column wired for video carry. Its **Tela-Spark Resolution** node is set to the 2K
-  preset: pass 1 samples at 1344×768 and the engine upscales to 1920×1088 in the same session.
+
+- [TooT-Tela-Spark-Ref2VA](example_workflow/TooT-Tela-Spark-Ref2VA.json) — **a three-clip chain past
+  the 15 s limit, from one Run.** The reference picture and a voice reference, the 4-step turbo
+  fusion LoRA at 0.4 in pass 1 and 0.8 in pass 2, `video_shift` 12, 16:9 2K (pass 1 samples at
+  1344×768, upscaled to 1920×1088 in the same session). The front page shows every input and
+  output node — the reference picture and voice, the three clips' prompts, the two LoRAs, the
+  resolution, the clip length, the motion-context controls, the three segments' saves, the join
+  and the film's save — each in a labelled group, and every value a clip shares has a **Set** node
+  beside the node that feeds it. It is saved at 50% zoom: the whole page on a 1920×1080 screen.
+  Three subgraphs, **Clip 1 - Anchor Clip**, **Clip 2 - Intermediate Clip** and **Clip 3 - Ending
+  Clip**, fold away only what renders a clip: open one to see its sampler, trim and encoder (clips
+  2 and 3 also carry the motion-context canvas and mask). The sampler's own settings are in there
+  with it. Each clip takes its prompt into an input slot from its prompt node on the front page,
+  and reads the shared values by name through **Get** nodes, so the wires on the front page are
+  each prompt into its clip, the two latent paths each clip hands to the next, each segment to its
+  save, and the three into the join. `Set` and `Get` are this pack's own (see Nodes); the editor
+  swaps each `Get` for the node behind its `Set` before a prompt is sent. Each clip says one line
+  of about twenty words to a locked-off camera. One Run writes three segments,
+  `video/Tela_chain/clip_1..3`, and the joined film, `video/Tela_chain/film`: 653 frames, 27.2 s.
+  Expect just over half an hour at 2K on a GB10-class machine (34 minutes measured). The face
+  sits at the centre of the frame from the first frame to the last, and the film's own
+  frame-to-frame step is 0.45 luma; each clip starts about three luma darker than the one before
+  it, which is the one visible seam (see **The pin is held; `ramp` grades it** under Motion
+  context).
 - [TooT-Tela-Spark-FL2VA](example_workflow/TooT-Tela-Spark-FL2VA.json) — first/last-frame: a start
-  frame and an end frame, the same spoken line, the 4-step turbo LoRA.
+  frame and an end frame, the same spoken line, the 4-step turbo LoRA, and a motion-context column
+  you can switch on to continue a clip.
 
-Both are 90 frames (3.75 s) at 16:9 2 MP and run fp4 attention; on a GPU without Blackwell, set
-`attention` and `sparse_attention` to `fp8` or `int8`. Red nodes are where you supply your own
-content or settings; the green node is the Tela sampler. `Motion Context` is **off** by default, so
-they render as plain clips until you turn it on and point `video_path` at a previous run.
+FL2VA is 90 frames (3.75 s) at 16:9 2 MP; the Ref2VA chain uses three 10-second clips. Both run fp4
+attention; on a GPU without Blackwell, set `attention` and `sparse_attention` to `fp8` or `int8`.
+Red nodes are where you supply your own content or settings; the green node is the Tela sampler. In
+the chain the reference, prompt and settings nodes are on the front page, and the green sampler is
+inside its clip. There `Motion Context` is **on**: switch it off and clips
+2 and 3 render as plain cuts. In FL2VA it is **off** until you turn it on and point the canvas at a
+previous clip.
 
-The inputs ship with the pack, so the examples run on a fresh clone with nothing of your own:
+The inputs ship with the pack, all in `example_workflow/`, so the examples run on a fresh clone
+with nothing of your own:
 
 | File | Used by | What it is |
 |---|---|---|
-| `example_workflow/reference_image.png` | Ref2VA + FL2VA | the character, wardrobe and set — Ref2VA's reference **and** FL2VA's opening frame, 1280×720 — 16:9 |
-| `example_workflow/reference_last_frame.png` | FL2VA | the closing frame — the same picture with one pose change |
-| `assets/example_voice.wav` | Ref2VA | a three-second synthetic voice reference |
+| `reference_image.png` | Ref2VA + FL2VA | the character, wardrobe and set — Ref2VA's reference **and** FL2VA's opening frame, 1280×720 — 16:9 |
+| `reference_last_frame.png` | FL2VA | the closing frame — the same picture with one pose change |
+| `example_voice.wav` | Ref2VA | a three-second synthetic voice reference |
 
-The two pictures and the voice clip ship with this repository under its MIT licence.
+The two pictures and the voice clip ship with this repository under its MIT licence. `python
+install.py --check` names any of them that is not in ComfyUI's `input` folder yet.
 
-ComfyUI's loaders read from its `input` folder, so copy them there first:
+ComfyUI's loaders read from its `input` folder, so copy them there first (from the pack's folder,
+`ComfyUI/custom_nodes/Tela-Spark`):
 
 ```bash
-cp example_workflow/reference_*.png assets/example_voice.wav <ComfyUI>/input/
+cp example_workflow/*.png example_workflow/*.wav <ComfyUI>/input/
 ```
 
 The last frame is an **edit of the first** — a first/last-frame clip whose end frame is a second
@@ -446,9 +594,12 @@ character, a wardrobe and a set.
 Keep your own references and frames at the canvas aspect: a 9:16 portrait fed as the first frame
 of a 16:9 render is exactly what makes a start frame look wrong.
 
+
 The line is short on purpose — **size the clip to the line.** A three-second sentence in a
-five-second clip leaves two seconds of slack, and the model fills slack with invented speech. These
-examples run 3.75 s for a line that measures about three.
+five-second clip leaves two seconds of slack, and the model fills slack with invented speech. FL2VA
+runs 3.75 s for a line that measures about three. The chain's clips run 10 s each so that three of
+them pass 15 s, and each says one line of about twenty words timed to fill the clip; the carry takes
+the first 0.92 s of clips 2 and 3.
 
 The FL2VA sampler has no voice-reference socket, so its audio is generated from the prompt alone.
 Swap the frames and the voice for your own when you render for real.
@@ -472,9 +623,12 @@ cause, the arithmetic and the dead ends for each.
 | 3 | LoRA-aware staging-buffer sizing | Sizing accounts for the tensors a LoRA adds, so `unmapped block exceeds single-block staging buffer` cannot appear under memory pressure. |
 | 4 | dtype conversion for the adaln weight | F16 adaln weights convert to the bf16 the loader wants; without it a LoRA-less FL2VA render is pure noise, silently, because both dtypes are two bytes per element. |
 | 5 | `--canvas-latent`, `--canvas-strength` | Pin a canvas latent directly — the pack's `MC: Build Canvas` writes it by re-encoding the previous clip's video onto the pass-1 grid — and skip the engine's own canvas encode. |
+| 5b | `--pass1-latent-out`, `--pass2-latent-out` (`write_latent()`) | Write each pass's sampled latent to a safetensors file, so the next clip in a chain pins it with `--canvas-latent` instead of a VAE round trip. The pin is then byte-identical. |
 | 6 | Spark's row ceiling raised to 524,288 rows | The reblock runs at sizes it used to refuse; a 209-frame 1080p remake (252,960 rows) now renders with Spark, at 1711 s of DiT against about 3040 s dense on a GB10. |
 | 7 | adaln width read from the checkpoint header | A LoRA trained against either adaln layout resolves. |
 | 8 | Two-pass upscaling in one engine session: options `upscaling-size`, `upscaling-knots`, `upscaling-lora`, `upscaling-cfg`; the samplers' `upscaling*` inputs; `[Pass 1]`/`[Pass 2]` log labels | Pass 2 upscales pass 1's latent and samples it in the same session, decoding once. |
+
+| 9 | `--pass1-latent-out`, `--pass2-latent-out`, `--upscaling-canvas-latent`; pass 2 keeps the canvas mask | A chain pins the previous clip's latents in both passes; the join drops below one frame step. |
 
 To build the engine without ComfyUI, use [`tela-spark-patch/build.sh`](tela-spark-patch/build.sh).
 It takes the same `TELA_CUDA_ARCH` variable as `install.py`.
@@ -494,6 +648,10 @@ cd ComfyUI/custom_nodes/Tela-Spark
 # after editing the engine: the tree must differ from pristine by exactly the shipped patch
 git -C tela diff | cmp -s - tela-spark-patch/engine-abi5-adaln-full.patch && echo identical
 ```
+
+`resync_workflows.py` and `wire_motion_context.py` read a workflow's top level only: nodes inside a
+subgraph stay as the editor saved them. The suite still checks the inner nodes' widgets and input
+sets against the schemas, so drift there fails `pytest` even though the resync does not repair it.
 
 ---
 
@@ -518,12 +676,19 @@ git -C tela diff | cmp -s - tela-spark-patch/engine-abi5-adaln-full.patch && ech
 | Node does nothing after a re-queue | ComfyUI cached the previous latent for identical inputs. Change the seed. |
 | `text_evictions=1` in the log | Expected. The text encoder is released after encoding to save memory. |
 | Motion-context node fails with an ffmpeg message | `ffmpeg`/`ffprobe` are not on the ComfyUI process's `PATH`. |
-| `MC: Build Canvas` renders a plain clip | `video_path` is blank, or names a video that is not there yet. Paths resolve inside ComfyUI's `output/`, then `input/`, then `temp/`. |
+| `MC: Build Canvas` renders a plain clip | `latent_path`, `upscaling_latent_path` or `video_path` is blank, or names a file that is not there yet. Paths resolve inside ComfyUI's `output/`, then `input/`, then `temp/`; latent-out paths are relative to `output/`. |
 | `… has only N frames; the carried window needs M` | The previous clip is shorter than the window the node reads: the carried frames plus 17 with the Geiru drop, rounded up to a whole number of latent steps. Carry fewer frames, or carry from a longer clip. |
 | Out of memory with a bf16 checkpoint | bf16 weights are about twice the int8 build's (40.7 GB resident against 21.5 for a pruned H3). Use the int8 ConvRot build of the same model, or lower `vram_budget`. |
 | `The runtime was not built from the engine patch this pack ships now` in ComfyUI's log | A pull brought a new engine patch, or the runtime predates build stamps. Run `./install_tela_spark.sh`; it rebuilds the runtime. |
 | Render fails on `attn=fp4` or `mma_fp4` | fp4 attention needs Blackwell (sm_120/121). Set `attention` and `sparse_attention` to `fp8` or `int8`. |
-| Sampler widgets load with shifted values, or the queue rejects them | The workflow was saved before `spark_tau` was removed (25 Dec 2026), or before the canvas node's `latent_path` became `video_path` (27 Dec 2026). Run `python scripts/resync_workflows.py <workflow.json>` with ComfyUI's Python, then reload it. |
+| Sampler widgets load with shifted values, or the queue rejects them | The workflow was saved before `spark_tau` was removed (25 Dec 2026), or before the canvas node's `latent_path` became `video_path` (27 Dec 2026), or before `latent_path` was added back alongside it (28 Dec 2026). Run `python scripts/resync_workflows.py <workflow.json>` with ComfyUI's Python, then reload it. |
+| `Required input is missing: video_path` when submitting a latent-only chain | Older workflow: `video_path` was required before 28 Dec 2026. Both `video_path` and `latent_path` are optional now, so run `scripts/resync_workflows.py` on the workflow. |
+| `MC Build Canvas` writes no `_p1` file, or the next clips carry nothing | Across graphs, submit clip N+1 only after clip N's `_p1` and `_p2` exist. Inside one graph, wire the sampler's `pass1_latent_path` / `pass2_latent_path` outputs into the next clip's canvas node. |
+| `pass1-latent-out=…` missing from the engine log although the sampler was set | A pack developer changed `ENGINE_PASSTHROUGH` in `backend.py`; the worker keeps its own copy of the keys in `latent_worker.py` (`PASSTHROUGH_KEYS`), and a test holds the two equal. Restart ComfyUI after either changes. |
+
+| `Upscaling Canvas Latent needs a Mask` | Pass 2 reads the canvas file wherever the mask pins, and the file's rows past the pin window are zeros: without a mask the whole 2K pass would sample from nothing. Give `MC Build Canvas` a previous clip and leave `MC Build mask` on. |
+| `The engine was asked to write … but did not` | The latent-out path names a place the engine cannot write. The error is deliberate: a missing latent would have sent the next clip out unpinned, with no other sign. |
+| A join repeats or skips about two thirds of a second | The seam cut is off for these clip lengths. Measure where the next clip's first frame sits in the earlier one and set `MC Trim . tail_frames` to drop that many. |
 
 ---
 
@@ -545,11 +710,15 @@ voice clip — is MIT
 ([`LICENSE`](LICENSE)). Free for any kind of use, commercial included.
 
 The engine patch is the exception. It modifies Tela and quotes its source, so it is covered by
-Tela's licence, which for `v0.5.1` allows non-commercial use only; see
-[`tela-spark-patch/NOTICE.md`](tela-spark-patch/NOTICE.md).
+Tela's licence. At the pinned `v0.5.1` that licence is free for an individual's personal, hobbyist
+or non-commercial use, for an accredited academic or non-profit research institution using it
+strictly for non-commercial research or education, and for a legal entity whose annual gross revenue and total cumulative external funding
+are each strictly under USD 1,000,000; a legal entity at or above that threshold may not use Tela
+in production or commercial operations without a paid commercial licence from Sfumato AI. The
+licence text is in [`tela-spark-patch/TELA-LICENSE-v0.5.1.txt`](tela-spark-patch/TELA-LICENSE-v0.5.1.txt),
+and [`tela-spark-patch/NOTICE.md`](tela-spark-patch/NOTICE.md) says what it means for this pack.
 
 **Tela itself is not.** Tela is © Sfumato AI and ships under its own licence, and applying the
-patch produces a modified Tela that stays under Tela's licence. Read the upstream `LICENSE` at
-the tag you build or download before you redistribute or deploy anything — the short version is
-in [`tela-spark-patch/NOTICE.md`](tela-spark-patch/NOTICE.md). Model weights and LoRAs keep
-their own licences.
+patch produces a modified Tela that stays under Tela's licence. The licence has changed between
+releases: read the `LICENSE` at the tag you build or download before you redistribute or deploy
+anything. Model weights and LoRAs keep their own licences.

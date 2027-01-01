@@ -67,8 +67,20 @@ ENGINE_PASSTHROUGH = (
     ("canvas", "canvas", "text", "", None, "Canvas",
      "Path to a canvas image."),
     ("canvas_latent", "canvas-latent", "text", "", None, "Canvas Latent",
-     "Path to a canvas latent (MC: Build Canvas writes it from the previous clip's video). "
-     "Pins its carried rows directly and skips the VAE encode."),
+     "Path to a canvas latent (MC: Build Canvas writes it from the previous clip's video or "
+     "first-pass latent). Pins its carried rows directly and skips the VAE encode."),
+    ("pass1_latent_out", "pass1-latent-out", "text", "", None, "Pass 1 Latent Out",
+     "Where the engine writes the latent PASS 1 sampled (768P grid): a path relative to ComfyUI's "
+     "output folder, or an absolute one inside it. The next clip's pass 1 pins it through MC Build "
+     "Canvas . latent_path, byte-identical, with no VAE round trip. Written only on a two-pass render."),
+    ("pass2_latent_out", "pass2-latent-out", "text", "", None, "Pass 2 Latent Out",
+     "Where the engine writes the latent PASS 2 sampled (the 2K grid): a path relative to ComfyUI's "
+     "output folder, or an absolute one inside it. Feed it to the next clip's MC Build Canvas . "
+     "upscaling_latent_path so its pass 2 pins the frames the viewer saw. Written only on a two-pass render."),
+    ("upscaling_canvas_latent", "upscaling-canvas-latent", "text", "", None, "Upscaling Canvas Latent",
+     "Wire MC Build Canvas's upscaling_canvas_latent_path here: the previous clip's second-pass "
+     "latent with its tail rows moved into the pin window. The engine copies rows by position, so "
+     "the raw pass-2 file pins the previous clip's first frames instead, which is worse than no pin."),
     ("canvas_strength", "canvas-strength", "float", 1.0, None, "Canvas Strength",
      "How hard the pinned canvas rows are enforced. 1.0 duplicates them exactly; below 1.0 the "
      "model regenerates the region guided by the previous clip, so accumulated artifacts stop "

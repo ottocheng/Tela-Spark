@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 from _comfy_stubs import load_plugin_module
+import _workflow
 
 sampler_node = load_plugin_module("sampler_node")
 latent_node = load_plugin_module("latent_node")
@@ -58,7 +59,7 @@ class SamplerNodeTest(unittest.TestCase):
         self.assertEqual(labels, ["[Pass 1]", ("[Pass 1]", "[Pass 2]")])
 
     def test_an_upscaling_job_names_no_first_pass_latent(self):
-        """The canvas comes from the previous clip's video, so nothing asks the engine to write pass 1's latent."""
+        """A latent-out option reaches the engine only when it was set: an untouched job names none."""
         seen = []
 
         def fake_latent_process(_cmd, output, *_args, **kwargs):
@@ -153,7 +154,9 @@ class SamplerNodeTest(unittest.TestCase):
                     self.assertTrue(port["optional"])
                     self.assertTrue(port["socketless"])
                     self.assertIs(port["default"], False)
-                self.assertEqual([port["id"] for port in schema.outputs], ["video_latent", "audio", "images"])
+                # The two latent paths come last, so workflows saved before them keep their links.
+                self.assertEqual([port["id"] for port in schema.outputs],
+                                 ["video_latent", "audio", "images", "pass1_latent_path", "pass2_latent_path"])
 
     def test_spark_controls_name_the_comfy_counterpart(self):
         for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
@@ -217,7 +220,7 @@ class SamplerNodeTest(unittest.TestCase):
                         if port["id"] == "seed":
                             names.append("control_after_generate")
                 workflow = json.loads((ROOT / "example_workflow" / path).read_text(encoding="utf-8"))
-                node = next(n for n in workflow["nodes"] if n.get("type") == node_type)
+                node = next(n for n in _workflow.nodes(workflow) if n.get("type") == node_type)   # inside subgraphs too
                 named, positional = node["widgets_values_named"], node["widgets_values"]
                 self.assertEqual(list(named), names)
                 self.assertEqual(len(positional), len(names))
@@ -656,6 +659,97 @@ class TestRefineForwardsAttentionAndSpark(unittest.TestCase):
         cmd = self._refine_command()           # attention auto, sparse off, no explicit spark args
         self.assertNotIn("attn=auto", cmd)
         self.assertNotIn("attn-sparse=off", cmd)
+
+
+class SamplerLatentPathsTest(unittest.TestCase):
+    """The sampler hands the next clip of a chain the latents the engine wrote for this one."""
+
+    def _base(self, **overrides):
+        # A guide video is the one reference Ref2VA accepts without a picture.
+        base = dict(samples={"samples": torch.zeros((1, 24, 12, 32, 20))}, start_from="empty latent",
+                    model_type="Ref2VA", ref_video_1=object(),
+                    checkpoint="ckpt.safetensors", prompt="hello", sampler="euler", steps=4,
+                    denoise=1.0, seed=66, vram_budget="auto", text_encoder="enc.safetensors",
+                    video_vae="video.safetensors", audio_vae="aud.safetensors",
+                    upscaling=True, upscaling_width=1344, upscaling_height=768)
+        return base | overrides
+
+    @staticmethod
+    def _rendered():
+        return ({"samples": torch.ones((1, 24, 12, 32, 20))},
+                {"waveform": torch.zeros((1, 2, 52000)), "sample_rate": 32000},
+                torch.zeros((39, 512, 320, 3)))
+
+    def test_upscaling_canvas_latent_is_a_socket(self):
+        # The editor drops a link into a socketless widget, so the pass-2 canvas could only ever be
+        # fed by a hand-built API payload.
+        for node in (sampler_node.TelaFL2VASampler, sampler_node.TelaRef2VASampler):
+            ports = {port["id"]: port for port in node.define_schema().inputs}
+            self.assertTrue(ports["upscaling_canvas_latent"].get("force_input"), node.__name__)
+            self.assertTrue(ports["upscaling_canvas_latent"]["optional"], node.__name__)
+
+    def test_a_relative_latent_out_path_is_resolved_in_the_output_folder_and_handed_on(self):
+        # The engine takes the path as typed and resolves a relative one against its working
+        # directory, while MC Build Canvas searches ComfyUI's output folder: only a resolved path
+        # works for both.
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            seen = {}
+
+            def generate(*_args, **kwargs):
+                seen.update(kwargs["engine_options"])
+                for name in ("pass1_latent_out", "pass2_latent_out"):
+                    written = pathlib.Path(kwargs["engine_options"][name])
+                    if written.is_absolute():  # an unresolved relative one would land in the test's cwd
+                        written.parent.mkdir(parents=True, exist_ok=True)
+                        written.write_bytes(b"latent")
+                return self._rendered()
+
+            with patch.object(sampler_node, "generate_latent", side_effect=generate), \
+                 patch.object(sampler_node.folder_paths, "get_output_directory",
+                              return_value=str(root), create=True):
+                out = sampler_node.sample_h3(**self._base(), pass1_latent_out="tela_mc/a_p1.safetensors",
+                                             pass2_latent_out=str(root / "abs_p2.safetensors"))
+            relative = str((root / "tela_mc" / "a_p1.safetensors").resolve())
+            absolute = str((root / "abs_p2.safetensors").resolve())
+        self.assertEqual((seen["pass1_latent_out"], seen["pass2_latent_out"]), (relative, absolute))
+        self.assertEqual(out.args[3:], (relative, absolute))
+
+    def test_a_latent_out_path_that_leaves_the_output_folder_is_refused(self):
+        with patch.object(sampler_node, "generate_latent") as generate, \
+             patch.object(sampler_node.folder_paths, "get_output_directory",
+                          return_value="/comfy/output", create=True):
+            with self.assertRaisesRegex(ValueError, "output"):
+                sampler_node.sample_h3(**self._base(), pass1_latent_out="../outside.safetensors")
+        generate.assert_not_called()
+
+    def test_a_latent_the_engine_did_not_write_is_an_error(self):
+        # A missing file used to mean "nothing to carry": the next clip rendered unpinned, with no
+        # error anywhere.
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(sampler_node, "generate_latent", return_value=self._rendered()), \
+             patch.object(sampler_node.folder_paths, "get_output_directory",
+                          return_value=folder, create=True):
+            with self.assertRaisesRegex(FileNotFoundError, "did not"):
+                sampler_node.sample_h3(**self._base(), pass1_latent_out="tela_mc/a_p1.safetensors")
+
+    def test_latent_paths_are_empty_on_a_one_pass_render(self):
+        # The engine writes the two latents inside the refine, which a one-pass render never runs.
+        with patch.object(sampler_node, "generate_latent", return_value=self._rendered()):
+            out = sampler_node.sample_h3(**self._base(upscaling=False, upscaling_width=0, upscaling_height=0),
+                                         pass1_latent_out="tela_mc/a_p1.safetensors")
+        self.assertEqual(out.args[3:], ("", ""))
+
+    def test_an_upscaling_canvas_without_a_mask_is_refused(self):
+        # Without a mask the engine takes every row from the canvas file, whose rows past the pin
+        # window are zeros: the whole 2K pass samples from nothing.
+        with patch.object(sampler_node, "generate_latent", return_value=self._rendered()) as generate:
+            with self.assertRaisesRegex(ValueError, "Mask"):
+                sampler_node.sample_h3(**self._base(), upscaling_canvas_latent="/tmp/canvas.safetensors")
+            generate.assert_not_called()
+            sampler_node.sample_h3(**self._base(), upscaling_canvas_latent="/tmp/canvas.safetensors",
+                                   mask="/tmp/mask.mp4")
+        self.assertEqual(generate.call_count, 1)
 
 
 if __name__ == "__main__":

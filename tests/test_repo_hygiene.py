@@ -6,10 +6,15 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import fnmatch
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
+import _workflow  # noqa: E402
 
 
 def is_ignored(relative):
@@ -35,7 +40,7 @@ class GitIgnoreTest(unittest.TestCase):
 
     def test_what_the_pack_ships_is_not_ignored(self):
         for path in ("README.md", "LICENSE", "tela-spark-patch/engine-abi5-adaln-full.patch",
-                     "tela-spark-patch/NOTICE.md", "assets/example_voice.wav", "scripts/resync_workflows.py",
+                     "tela-spark-patch/NOTICE.md", "example_workflow/example_voice.wav", "scripts/resync_workflows.py",
                      "tests/test_repo_hygiene.py"):
             with self.subTest(path=path):
                 self.assertFalse(is_ignored(path), f"{path} is part of the repository")
@@ -95,6 +100,12 @@ class BuildScriptSafetyTest(unittest.TestCase):
             self.assertIn("TELA_PREFIX", result.stderr)
 
 
+    def test_the_test_scaffolding_stays_out_of_the_registry_package(self):
+        comfy = {line.strip().lstrip("/").rstrip("/") for line in (ROOT / ".comfyignore").read_text(encoding="utf-8").splitlines()}
+        for pattern in ("tests", "conftest.py"):
+            with self.subTest(pattern=pattern):
+                self.assertIn(pattern, comfy)
+
     def test_file_level_ignores_are_mirrored_for_the_registry_package(self):
         # Logs, patch rejects and OS droppings in a working checkout must not ship either.
         gitignore = {line.strip() for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
@@ -118,6 +129,51 @@ class LicenceWordingTest(unittest.TestCase):
         self.assertNotIn("and the engine patch", readme)
         self.assertIn("tela-spark-patch/NOTICE.md", readme)
 
+    def test_the_upstream_licence_travels_with_the_patch(self):
+        # The licence asks a redistribution to keep its file, and a summary saying "non-commercial
+        # only" would understate what v0.5.1 grants a legal entity under its threshold.
+        licence = (ROOT / "tela-spark-patch" / "TELA-LICENSE-v0.5.1.txt").read_text(encoding="utf-8")
+        self.assertTrue(licence.startswith("Sfumato Source-Available Community License"))
+        self.assertIn("USD $1,000,000", licence)
+        for document in ((ROOT / "tela-spark-patch" / "NOTICE.md").read_text(encoding="utf-8"),
+                         (ROOT / "README.md").read_text(encoding="utf-8")):
+            self.assertIn("TELA-LICENSE-v0.5.1.txt", document)
+            self.assertNotIn("non-commercial use only", document)
+            # The summaries carry the licence's own qualifiers (sections 2b and 3), line wraps aside.
+            for phrase in ("accredited academic or non-profit research institution", "production or commercial operations"):
+                self.assertIn(phrase, " ".join(document.split()))
+        comfy = [line.strip().lstrip("/").rstrip("/") for line in (ROOT / ".comfyignore").read_text(encoding="utf-8").splitlines() if line.strip()]
+        path = "tela-spark-patch/TELA-LICENSE-v0.5.1.txt"
+        self.assertFalse([pattern for pattern in comfy if fnmatch.fnmatch(path, pattern) or path.startswith(pattern + "/")],
+                         "the licence travels with the patch in the registry package")
+
+
+class SetAndGetTest(unittest.TestCase):
+    """Set and Get exist only in the browser, and ComfyUI ships neither. The pack provides its own, so an
+    example needs no third-party pack and the editor shows them as this pack's nodes."""
+
+    def test_the_pack_provides_the_set_and_get_its_examples_use(self):
+        # The definitions name the pack's module, which is what the editor shows as a node's source, and
+        # they are put back on every refresh of the node definitions: the editor files a browser-only type
+        # under its placeholder module whenever its definition is missing. The behaviour itself (typing,
+        # renaming, scoping, the Run prompt) is checked in the editor, not here.
+        script = (ROOT / "js" / "set_get.js").read_text(encoding="utf-8")
+        self.assertEqual(script.count('python_module: "custom_nodes.Tela-Spark"'), 1)
+        self.assertIn("addCustomNodeDefs(defs) {", script)
+        self.assertIn("beforeRegisterVueAppNodeDefs(defs) {", script)
+        self.assertEqual(script.count("this.isVirtualNode = true;"), 2, "neither node reaches the server")
+        self.assertIn("LiteGraph.registerNodeType(SET, TelaSet);", script)
+        self.assertIn("LiteGraph.registerNodeType(GET, TelaGet);", script)
+        self.assertIn('WEB_DIRECTORY = "./js"', (ROOT / "__init__.py").read_text(encoding="utf-8"), "the script is served")
+        for path in sorted((ROOT / "example_workflow").glob("*.json")):
+            types = {node["type"] for node in _workflow.nodes(json.loads(path.read_text(encoding="utf-8")))}
+            self.assertFalse({t for t in types if "SetNode" in t or "GetNode" in t}, f"{path.name} uses another pack's Set or Get")
+
+    def test_the_readme_does_not_send_the_user_to_another_pack_for_them(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("KJNodes", readme)
+        self.assertIn("`TelaSparkSet` / `TelaSparkGet`", readme)
+
 
 class ModelsTableTest(unittest.TestCase):
     """The README's Models table is the download list, and `install.py --check` reads the examples:
@@ -132,7 +188,7 @@ class ModelsTableTest(unittest.TestCase):
     def example_models():
         names = set()
         for path in sorted((ROOT / "example_workflow").glob("*.json")):
-            for node in json.loads(path.read_text(encoding="utf-8")).get("nodes", []):
+            for node in _workflow.nodes(json.loads(path.read_text(encoding="utf-8"))):   # inside subgraphs too
                 named = node.get("widgets_values_named")
                 if node.get("type") == "TelaSparkAddLoRA":
                     names.add(named["lora"] if isinstance(named, dict) else node["widgets_values"][0])
@@ -150,7 +206,7 @@ class ModelsTableTest(unittest.TestCase):
     def example_video_vaes(cls):
         return {node["widgets_values_named"]["video_vae"]
                 for path in sorted((ROOT / "example_workflow").glob("*.json"))
-                for node in json.loads(path.read_text(encoding="utf-8")).get("nodes", [])
+                for node in _workflow.nodes(json.loads(path.read_text(encoding="utf-8")))
                 if isinstance(node.get("widgets_values_named"), dict) and "video_vae" in node["widgets_values_named"]}
 
 

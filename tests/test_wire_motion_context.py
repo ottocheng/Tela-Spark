@@ -69,6 +69,47 @@ def fed(workflow, node_id, name):
     return nodes[link[1]], link[2]
 
 
+def two_column_workflow():
+    """The MC column twice: each canvas and mask wired into its own sampler, each trim fed by its
+    sampler, and each sampler listing the pass-2 canvas socket."""
+    workflow = mc_workflow()
+    for column, (canvas_id, mask_id, trim_id, sampler_id) in enumerate(((14, 15, 16, 10), (114, 115, 116, 110))):
+        if column:
+            for node_id, new_id in zip((14, 15, 16, 10), (canvas_id, mask_id, trim_id, sampler_id)):
+                clone = copy.deepcopy(next(n for n in workflow["nodes"] if n["id"] == node_id))
+                clone["id"] = new_id
+                clone["inputs"] = [dict(entry, link=None) for entry in clone["inputs"]]
+                clone["outputs"] = [dict(output, links=[]) for output in clone.get("outputs", [])]
+                workflow["nodes"].append(clone)
+        nodes = {node["id"]: node for node in workflow["nodes"]}
+        canvas, mask, trim, sampler = nodes[canvas_id], nodes[mask_id], nodes[trim_id], nodes[sampler_id]
+        canvas["outputs"] = [{"name": "canvas_latent_path", "type": "STRING", "slot_index": 0, "links": []},
+                             {"name": "upscaling_canvas_latent_path", "type": "STRING", "slot_index": 1, "links": []}]
+        sampler["outputs"] = [{"name": "video_latent", "type": "LATENT", "slot_index": 0, "links": []},
+                              {"name": "audio", "type": "AUDIO", "slot_index": 1, "links": []},
+                              {"name": "images", "type": "IMAGE", "slot_index": 2, "links": []}]
+        sampler["inputs"] = [entry for entry in sampler["inputs"] if entry["name"] != "upscaling_canvas_latent"] + [
+            {"name": "upscaling_canvas_latent", "type": "STRING", "link": None}]
+        next_link = max(link[0] for link in workflow["links"]) + 1
+        for source, slot, target, name in ((canvas, 0, sampler, "canvas_latent"), (mask, 0, sampler, "mask"),
+                                           (sampler, 2, trim, "images")):
+            entry = next(e for e in target["inputs"] if e["name"] == name)
+            old = entry.get("link")
+            if old is not None:
+                workflow["links"] = [link for link in workflow["links"] if link[0] != old]
+                for node in workflow["nodes"]:
+                    for output in node.get("outputs", []):
+                        if old in (output.get("links") or []):
+                            output["links"].remove(old)
+            workflow["links"].append([next_link, source["id"], slot, target["id"],
+                                      target["inputs"].index(entry), entry["type"]])
+            entry["link"] = next_link
+            source["outputs"][slot]["links"].append(next_link)
+            next_link += 1
+    workflow["last_link_id"] = next_link - 1
+    return workflow
+
+
 class WireMotionContextTest(unittest.TestCase):
     def test_mask_and_trim_follow_the_canvas_and_one_number_carries_pins_and_trims(self):
         workflow = mc_workflow()
@@ -140,42 +181,137 @@ class WireMotionContextTest(unittest.TestCase):
         number, _slot = fed(workflow, 14, "tail_frames")
         self.assertEqual(number["widgets_values"], [39], "not the default 22")
 
-    def test_the_obsolete_save_latent_node_is_removed_with_its_links(self):
-        # The canvas comes from the previous clip's video now; a workflow saved with the latent-carry
-        # pack still has MC: Save clip latent fed from the sampler's first output.
+    def test_each_column_is_wired_by_the_sampler_it_feeds(self):
+        # A chain has one motion-context column per clip, and only the links say which canvas, mask
+        # and trim belong to which sampler. The pass-2 canvas follows the pass-1 one into the sampler.
+        workflow = two_column_workflow()
+        wired = wire_motion_context.wire(workflow)
+        self.assertTrue(wired, "the first run reports what it wired")
+        numbers = []
+        for canvas_id, mask_id, trim_id, sampler_id in ((14, 15, 16, 10), (114, 115, 116, 110)):
+            for follower_id in (mask_id, trim_id):
+                source, slot = fed(workflow, follower_id, "canvas_latent_path")
+                self.assertEqual((source["id"], slot), (canvas_id, 0), f"node {follower_id} follows its canvas")
+            source, slot = fed(workflow, sampler_id, "upscaling_canvas_latent")
+            self.assertEqual((source["id"], slot), (canvas_id, 1), f"sampler {sampler_id} gets its pass-2 canvas")
+            for node_id, name in ((canvas_id, "tail_frames"), (mask_id, "pin_frames"), (trim_id, "trim_frames")):
+                numbers.append(fed(workflow, node_id, name)[0]["id"])
+            for node_id in (canvas_id, mask_id):
+                self.assertEqual(fed(workflow, node_id, "frames")[0]["id"], 1, "the clip length feeds every column")
+        self.assertEqual(len(set(numbers)), 1, "one Int node carries, pins and trims every clip")
+        self.assertEqual(wire_motion_context.wire(workflow), [], "a second run has nothing left to wire")
+
+    def test_unwired_nodes_beside_two_samplers_are_reported_not_guessed(self):
+        # With two clips on the canvas a loose MC node could belong to either: say so instead of
+        # wiring it into the wrong one.
+        workflow = two_column_workflow()
+        stray = copy.deepcopy(next(n for n in workflow["nodes"] if n["id"] == 114))
+        stray["id"] = 214
+        stray["inputs"] = [dict(entry, link=None) for entry in stray["inputs"]]
+        stray["outputs"] = [dict(output, links=[]) for output in stray["outputs"]]
+        workflow["nodes"].append(stray)
+        with self.assertRaisesRegex(ValueError, "canvas_latent"):
+            wire_motion_context.wire(workflow)
+
+    def test_a_trim_without_a_canvas_is_left_alone(self):
+        # The anchor of a chain carries nothing. Its trim only drops the tail at the seam, and with no
+        # canvas wired the node trims `trim_frames` off the head as well, so wiring the carried number
+        # into it took 22 frames off a clip that had pinned none.
+        workflow = two_column_workflow()
+        workflow["nodes"] = [node for node in workflow["nodes"] if node["id"] not in (14, 15)]
+        workflow["links"] = [link for link in workflow["links"] if link[1] not in (14, 15)]
+        sampler = next(node for node in workflow["nodes"] if node["id"] == 10)
+        for entry in sampler["inputs"]:
+            if entry["name"] in ("canvas_latent", "mask"):
+                entry["link"] = None
+        anchor_trim = next(node for node in workflow["nodes"] if node["id"] == 16)
+        self.assertEqual(fed(workflow, 16, "images")[0]["id"], 10, "the anchor's trim still takes its clip's frames")
+        for entry in anchor_trim["inputs"]:
+            if entry["name"] != "images":
+                entry["link"] = None
+        before = json.dumps(anchor_trim, sort_keys=True)
+        self.assertTrue(wire_motion_context.wire(workflow))
+        self.assertEqual(json.dumps(anchor_trim, sort_keys=True), before, "nothing is wired into the anchor's trim")
+        self.assertIsNone(fed(workflow, 16, "trim_frames"))
+        self.assertIsNotNone(fed(workflow, 116, "trim_frames"), "a continuation's trim still follows the number")
+
+    def test_a_single_column_whose_trim_is_wired_but_whose_canvas_is_not_is_still_wired(self):
+        # The usual way a column arrives: the nodes are dropped on the canvas and only the trim's
+        # frames are connected. The loose canvas and mask must still be claimed by that clip.
+        workflow = two_column_workflow()
+        workflow["nodes"] = [node for node in workflow["nodes"] if node["id"] not in (110, 114, 115, 116)]
+        workflow["links"] = [link for link in workflow["links"] if link[1] not in (110, 114, 115, 116) and link[3] not in (110, 114, 115, 116)]
+        for node in workflow["nodes"]:
+            for entry in node.get("inputs", []):
+                if entry.get("link") is not None and not any(link[0] == entry["link"] for link in workflow["links"]):
+                    entry["link"] = None
+            for output in node.get("outputs", []):
+                output["links"] = [i for i in (output.get("links") or []) if any(link[0] == i for link in workflow["links"])]
+        sampler = next(node for node in workflow["nodes"] if node["id"] == 10)
+        for entry in sampler["inputs"]:
+            if entry["name"] in ("canvas_latent", "mask"):
+                entry["link"] = None
+        self.assertEqual(fed(workflow, 16, "images")[0]["id"], 10, "the trim takes the sampler's frames")
+        self.assertTrue(wire_motion_context.wire(workflow))
+        self.assertEqual(fed(workflow, 15, "canvas_latent_path")[0]["id"], 14, "the loose mask follows the loose canvas")
+        self.assertIsNotNone(fed(workflow, 14, "tail_frames"))
+
+    def test_a_loose_node_beside_an_anchor_is_still_reported(self):
+        # Two clips: one full column and one anchor (a trim, nothing carried), plus a canvas wired to
+        # nothing. It could only belong to the anchor, so it is reported rather than dropped or guessed.
+        workflow = two_column_workflow()
+        workflow["nodes"] = [node for node in workflow["nodes"] if node["id"] != 115]
+        workflow["links"] = [link for link in workflow["links"] if link[1] not in (114, 115) and link[3] not in (114, 115)]
+        for node in workflow["nodes"]:
+            for entry in node.get("inputs", []):
+                if entry.get("link") is not None and not any(link[0] == entry["link"] for link in workflow["links"]):
+                    entry["link"] = None
+            for output in node.get("outputs", []):
+                output["links"] = [i for i in (output.get("links") or []) if any(link[0] == i for link in workflow["links"])]
+        with self.assertRaisesRegex(ValueError, "wired to no sampler"):
+            wire_motion_context.wire(workflow)
+
+    def test_the_save_latent_node_is_kept(self):
+        # MC: Save clip latent is the only latent writer on a one-pass render, so it stays, links and all.
         workflow = mc_workflow()
         workflow["nodes"].append({"id": 20, "type": "TelaSparkRef2VASampler", "pos": [0, 0], "inputs": [],
-                                  "outputs": [{"name": "video_latent", "type": "LATENT", "slot_index": 0, "links": [8, 9]}]})
-        workflow["nodes"].append({"id": 99, "type": "CreateVideo", "pos": [0, 0],
-                                  "inputs": [{"name": "video", "type": "VIDEO", "link": 8}], "outputs": []})
-        # A workflow that also wired the Save node's output on keeps a dangling link id unless that
-        # link goes too, and resync then refuses the target node for ever.
-        workflow["nodes"].append({"id": 18, "type": "String", "pos": [0, 0],
-                                  "inputs": [{"name": "string", "type": "STRING", "link": 10}], "outputs": []})
+                                  "outputs": [{"name": "video_latent", "type": "LATENT", "slot_index": 0, "links": [9]}]})
         workflow["nodes"].append({"id": 17, "type": "TelaSparkMotionContextSaveLatent", "pos": [0, 0],
                                   "inputs": [{"name": "latent", "type": "LATENT", "link": 9}],
-                                  "outputs": [{"name": "latent_path", "type": "STRING", "links": [10]}],
-                                  "widgets_values": ["mc/latent"]})
-        workflow["links"] += [[8, 20, 0, 99, 0, "LATENT"], [9, 20, 0, 17, 0, "LATENT"], [10, 17, 0, 18, 0, "STRING"]]
-        workflow["last_link_id"] = 10
+                                  "outputs": [], "widgets_values": ["mc/latent"]})
+        workflow["links"].append([9, 20, 0, 17, 0, "LATENT"])
         wired = wire_motion_context.wire(workflow)
-        self.assertTrue(any("Save clip latent" in line for line in wired))
-        self.assertNotIn(17, [node["id"] for node in workflow["nodes"]])
-        self.assertEqual([link[0] for link in workflow["links"] if link[0] in (8, 9, 10)], [8])
-        sampler = next(node for node in workflow["nodes"] if node["id"] == 20)
-        self.assertEqual(sampler["outputs"][0]["links"], [8])
-        self.assertEqual(next(node for node in workflow["nodes"] if node["id"] == 18)["inputs"][0]["link"], None)
+        self.assertFalse(any("Save clip latent" in line for line in wired))
+        self.assertIn(17, [node["id"] for node in workflow["nodes"]])
+        self.assertIn([9, 20, 0, 17, 0, "LATENT"], workflow["links"])
 
-    def test_a_workflow_without_the_canvas_node_loses_the_save_latent_node_too(self):
-        # The plain templates ended in MC: Save clip latent so that a chain could start from them.
+    def test_a_canvas_saved_with_one_output_gains_the_pass_2_output(self):
+        # Every workflow saved before the second canvas output exists has a canvas with one output.
+        # The wiring adds the output it links instead of failing on the missing slot.
         workflow = mc_workflow()
-        workflow["nodes"] = [node for node in workflow["nodes"] if node["type"] != "TelaSparkMotionContextCanvasLatent"]
-        workflow["nodes"].append({"id": 17, "type": "TelaSparkMotionContextSaveLatent", "pos": [0, 0],
-                                  "inputs": [{"name": "latent", "type": "LATENT", "link": 9}], "outputs": [], "widgets_values": []})
-        workflow["links"].append([9, 10, 0, 17, 0, "LATENT"])
-        report = wire_motion_context.wire(workflow)
-        self.assertTrue(report and "Save clip latent" in report[0])
-        self.assertNotIn(17, [node["id"] for node in workflow["nodes"]])
+        sampler = next(node for node in workflow["nodes"] if node["id"] == 10)
+        sampler["inputs"].append({"name": "upscaling_canvas_latent", "type": "STRING", "link": None})
+        canvas = next(node for node in workflow["nodes"] if node["id"] == 14)
+        self.assertEqual(len(canvas["outputs"]), 1)
+        wired = wire_motion_context.wire(workflow)
+        self.assertTrue(any("upscaling_canvas_latent" in line for line in wired))
+        self.assertEqual([output["name"] for output in canvas["outputs"]],
+                         ["canvas_latent_path", "upscaling_canvas_latent_path"])
+        self.assertEqual((fed(workflow, 10, "upscaling_canvas_latent")[0]["id"], fed(workflow, 10, "upscaling_canvas_latent")[1]),
+                         (14, 1))
+
+    def test_the_carried_number_node_lands_on_a_free_spot(self):
+        # The node used to be put 430 px left of the canvas whatever stood there: in the shipped
+        # example that was on top of the Prompt node.
+        workflow = mc_workflow()
+        prompt = {"id": 21, "type": "PrimitiveStringMultiline", "pos": [-30, 0], "size": [315, 320], "inputs": [],
+                  "outputs": [], "widgets_values": [""]}
+        workflow["nodes"].append(prompt)
+        wire_motion_context.wire(workflow)
+        number = fed(workflow, 14, "tail_frames")[0]
+        x, y = number["pos"]
+        width, height = number["size"]
+        self.assertFalse(x < -30 + 315 and -30 < x + width and y < 320 and 0 < y + height, number["pos"])
 
     def test_a_workflow_without_the_canvas_node_is_left_alone(self):
         workflow = mc_workflow()

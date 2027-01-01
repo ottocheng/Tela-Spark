@@ -1,6 +1,7 @@
 """A shared ComfyUI interface for Tela H3 generation, upscaling, and input-latent refinement."""
 
 from fractions import Fraction
+from pathlib import Path
 
 import comfy.sd
 import comfy.utils
@@ -53,13 +54,13 @@ def load_vae(selection, default_filename, cache=None):
     return vae
 
 
-def sampler_outputs(latent, audio, video_vae, *, images=None, vae_cache=None):
+def sampler_outputs(latent, audio, video_vae, *, images=None, vae_cache=None, latent_paths=("", "")):
     if images is None:
         vae = load_vae(video_vae, CONDITION_VIDEO_VAE, cache=vae_cache)
         images = vae.decode(latent["samples"])
         if images.ndim == 5:
             images = images.flatten(0, 1)
-    return io.NodeOutput(latent, audio, images)
+    return io.NodeOutput(latent, audio, images, *latent_paths)
 
 
 def encode_conditions(mode, geometry, prompt, first, last, pictures, guides, sound, *,
@@ -120,11 +121,10 @@ def passthrough_widgets():
     """
     out = []
     for socket, _key, kind, default, choices, display, tip in ENGINE_PASSTHROUGH:
-        # Canvas, Canvas Latent and Mask must be real sockets: the motion-context nodes hand over
-        # file paths, and a socketless widget silently drops the link — the workflow saves it, the
-        # node never shows it, and the engine gets nothing. canvas_latent is here for the same
-        # reason: MC: Build Canvas hands over a path too.
-        connectable = socket in ("canvas", "canvas_latent", "mask")
+        # Canvas, Canvas Latent, Mask and Upscaling Canvas Latent must be real sockets: the
+        # motion-context nodes hand over file paths, and a socketless widget silently drops the
+        # link — the workflow saves it, the node never shows it, and the engine gets nothing.
+        connectable = socket in ("canvas", "canvas_latent", "mask", "upscaling_canvas_latent")
         common = dict(optional=True, socketless=not connectable,
                       advanced=not connectable, tooltip=tip)
         if connectable:
@@ -317,6 +317,14 @@ def sampler_schema(node_id, display_name, model_type):
     ))
     outputs.append(io.Image.Output("images",
                                   tooltip="Decoded image frames at 24 fps. Audio is returned separately."))
+    outputs.append(io.String.Output("pass1_latent_path",
+                                    tooltip="Where Pass 1 Latent Out wrote this clip's first-pass latent. "
+                                            "Wire it into the next clip's MC Build Canvas . latent_path. "
+                                            "Empty on a one-pass render."))
+    outputs.append(io.String.Output("pass2_latent_path",
+                                    tooltip="Where Pass 2 Latent Out wrote this clip's second-pass latent. "
+                                            "Wire it into the next clip's MC Build Canvas . "
+                                            "upscaling_latent_path. Empty on a one-pass render."))
 
     return io.Schema(
         node_id=node_id,
@@ -363,6 +371,21 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
     # takes only on/off while the node's default is `auto`, so an untouched widget would otherwise
     # fail the render with "preload-codecs=auto: on or off".
     passthrough = engine_passthrough_values(passthrough)
+    if passthrough.get("upscaling_canvas_latent") and "mask" not in passthrough:
+        raise ValueError(
+            "Upscaling Canvas Latent needs a Mask: pass 2 reads the canvas wherever the mask pins, "
+            "and the file's rows past the pin window are zeros. Give MC Build Canvas a video or a "
+            "pass-1 latent as well, and leave MC Build mask on.")
+    # The engine takes a latent-out path as typed and resolves a relative one against its working
+    # directory, while MC Build Canvas looks under ComfyUI's output folder. Resolved here, one
+    # relative path serves both sides.
+    output_folder = Path(folder_paths.get_output_directory()).resolve()
+    for name in ("pass1_latent_out", "pass2_latent_out"):
+        if passthrough.get(name):
+            target = (output_folder / passthrough[name]).resolve()
+            if not target.is_relative_to(output_folder):
+                raise ValueError(f"{name} {passthrough[name]!r} must stay inside ComfyUI's output folder.")
+            passthrough[name] = str(target)
     refmod = passthrough.pop("refmod", None)
     # The six reference pictures are explicit sockets, so they arrive in **passthrough. They
     # must be taken out before passthrough is handed to the engine as options.
@@ -476,7 +499,14 @@ def sample_h3(samples, start_from, model_type, checkpoint, prompt, sampler, step
             spark_min_rows=spark_min_rows, spark_topk=spark_topk,
             engine_options=passthrough, refmod=refmod, upscaling=upscaling_job,
         )
-        return sampler_outputs(latent, audio, video_vae, images=images)
+        written = []
+        for name in ("pass1_latent_out", "pass2_latent_out"):
+            path = passthrough.get(name)
+            if path and upscaling and not Path(path).is_file():
+                raise FileNotFoundError(
+                    f"The engine was asked to write {path} but did not; the next clip would carry nothing.")
+            written.append(path if path and upscaling else "")
+        return sampler_outputs(latent, audio, video_vae, images=images, latent_paths=written)
 
     positive, clip = encode_conditions(model_type, geometry, prompt, first, last_frame, pictures,
                                        videos, ref_audios,

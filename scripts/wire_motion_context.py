@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""Wire the motion-context column of a saved workflow the way the nodes work together.
+"""Wire the motion-context columns of a saved workflow the way the nodes work together.
 
     python3 scripts/wire_motion_context.py [--dry-run] [workflow.json ...]
 
-In every workflow that has the three motion-context nodes this:
+In every workflow that has the motion-context nodes this:
   * links MC: Build Canvas . canvas_latent_path into MC: Build mask and MC: Trim pinned head, so
     they do nothing when it found no canvas. The first clip of a chain, a path whose run has not
-    happened yet and the switched-off node then all render plain, from the empty latent.
+    happened yet and the switched-off node then render plain, from the empty latent.
+  * links MC: Build Canvas . upscaling_canvas_latent_path into its sampler's Upscaling Canvas Latent,
+    so pass 2 pins the previous clip's second-pass latent wherever the canvas feeds pass 1.
   * feeds tail_frames, pin_frames and trim_frames from one Int node — the node already feeding
     `tail_frames` is kept — so the saved video always has exactly the carried head taken off it.
     0 there is a cut: nothing carried, nothing trimmed.
   * feeds both `frames` from whatever feeds the empty latent's length, when there is such a node, so
     a changed duration cannot leave the canvas built for another clip.
-  * takes MC: Save clip latent out of a workflow saved with it, together with its links, on the
-    nodes that fed it and on those it fed: the canvas is built from the previous clip's video
-    (`video_path`) and nothing saves a latent.
+
+A chain has one column per clip. A column is the canvas, mask and trim that serve one sampler, and
+only the links say which they are: a loose MC node next to two samplers is reported, not guessed.
+The anchor of a chain has a trim and nothing carried; the wiring leaves that trim alone.
 
 Wires are matched by input name; one of these inputs already wired from elsewhere is re-wired here.
 The editor's node counter (`last_node_id`) is kept above every node id. The nodes have to list the
@@ -30,10 +33,12 @@ DEFAULT_TARGETS = [os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-Ref2V
                    os.path.join(REPO, "example_workflow", "TooT-Tela-Spark-FL2VA.json")]
 
 CANVAS, MASK, TRIM = "TelaSparkMotionContextCanvasLatent", "TelaSparkMotionContextMask", "TelaSparkMotionContextTrim"
-SAVE_LATENT = "TelaSparkMotionContextSaveLatent"
+CANVAS_OUTPUTS = ("canvas_latent_path", "upscaling_canvas_latent_path")
+SAMPLERS = ("TelaSparkFL2VASampler", "TelaSparkRef2VASampler")
 NUMBER, LENGTH_OWNER = "PrimitiveInt", "EmptyMiniMaxH3LatentAV"
 # The Canvas node's widget order, to read a saved value from a workflow that has no named ones.
-CANVAS_WIDGETS = ("frames", "tail_frames", "enabled", "geiru_drop", "video_path")
+CANVAS_WIDGETS = ("frames", "tail_frames", "enabled", "geiru_drop", "video_path", "latent_path",
+                  "upscaling_latent_path")
 
 
 def fed(workflow, node, name):
@@ -72,50 +77,90 @@ def _link(workflow, source, slot, target, name, kind, widget=False):
     return True
 
 
-def _drop_save_latent(workflow):
-    """MC: Save clip latent is gone — the canvas comes from the previous clip's video — so take the
-    node out of a workflow saved with it, with the links that fed it."""
-    gone = {node["id"] for node in workflow["nodes"] if node["type"] == SAVE_LATENT}
-    if not gone:
-        return []
-    cut = {link[0] for link in workflow["links"] if link[1] in gone or link[3] in gone}
-    workflow["nodes"] = [node for node in workflow["nodes"] if node["id"] not in gone]
-    workflow["links"] = [link for link in workflow["links"] if link[0] not in cut]
-    for node in workflow["nodes"]:
-        for output in node.get("outputs", []):
-            if output.get("links"):
-                output["links"] = [i for i in output["links"] if i not in cut]
-        for entry in node.get("inputs", []):
-            if entry.get("link") in cut:
-                entry["link"] = None
-    return ["MC: Save clip latent removed: the canvas comes from the previous clip's video"]
+def columns(workflow):
+    """One dict per motion-context column: the canvas, mask and trim that serve one sampler.
+
+    The canvas and the mask are whatever feeds a sampler's `canvas_latent` and `mask`; the trim is
+    the MC Trim fed by that sampler's frames. A column with a trim but neither canvas nor mask (the
+    anchor of a chain) is still its clip's column, so loose nodes beside it are reported and not
+    guessed; the wiring itself leaves it alone. MC nodes wired to no sampler are a column of the
+    workflow's only sampler, as a single column just dropped on the canvas still is. Beside two
+    samplers a loose node could belong to either, so it is reported instead of guessed.
+    """
+    nodes = workflow["nodes"]
+    found, placed = [], set()
+    for sampler in (node for node in nodes if node["type"] in SAMPLERS):
+        column = dict(canvas=None, mask=None, trim=None, sampler=sampler)
+        for role, name in (("canvas", "canvas_latent"), ("mask", "mask")):
+            source = fed(workflow, sampler, name)
+            column[role] = source[0] if source else None
+        for trim in (node for node in nodes if node["type"] == TRIM):
+            source = fed(workflow, trim, "images")
+            if source and source[0] is sampler:
+                column["trim"] = trim
+        if any(column[role] for role in ("canvas", "mask", "trim")):
+            placed.update(column[role]["id"] for role in ("canvas", "mask", "trim") if column[role])
+            found.append(column)
+    loose = [node for node in nodes if node["type"] in (CANVAS, MASK, TRIM) and node["id"] not in placed]
+    if loose:
+        # Only a sampler that already owns part of a column can claim a loose node; a sampler with
+        # no motion-context nodes at all (a plain clip) never makes the choice ambiguous.
+        samplers = [node for node in nodes if node["type"] in SAMPLERS]
+        if len(found) > 1 or (not found and len(samplers) != 1):
+            raise ValueError(
+                f"{len(loose)} motion-context node(s) are wired to no sampler (MC: Build Canvas, MC: Build "
+                "mask, MC: Trim pinned head). Link each MC: Build Canvas output into its sampler's "
+                "canvas_latent and each trim's images to that sampler's frames, then run this again.")
+        if found:
+            column = found[0]
+        else:
+            column = {"canvas": None, "mask": None, "trim": None, "sampler": samplers[0]}
+            found.append(column)
+        for role, kind in (("canvas", CANVAS), ("mask", MASK), ("trim", TRIM)):
+            column[role] = column[role] or next((node for node in loose if node["type"] == kind), None)
+    return found
+
+
+def free_spot(workflow, size, start):
+    """A position for a new node of `size` near `start` that overlaps no node: left of it, then below."""
+    boxes = [(node["pos"][0], node["pos"][1],
+              node["pos"][0] + node.get("size", [140, 80])[0], node["pos"][1] + node.get("size", [140, 80])[1])
+             for node in workflow["nodes"]]
+    for row in range(8):
+        for column in range(8):
+            x, y = start[0] - column * (size[0] + 40), start[1] + row * (size[1] + 40)
+            if not any(x < box[2] and box[0] < x + size[0] and y < box[3] and box[1] < y + size[1] for box in boxes):
+                return [x, y]
+    raise ValueError("no free spot for the carried-frames node near the canvas")
 
 
 def wire(workflow):
-    """Rewire one workflow's motion-context column in place.
+    """Rewire a workflow's motion-context columns in place.
 
     Returns what it wired, [] when everything was already wired, or None when the workflow has no
     MC: Build Canvas.
     """
-    column = {node["type"]: node for node in workflow["nodes"] if node["type"] in (CANVAS, MASK, TRIM)}
-    if CANVAS not in column:
-        return _drop_save_latent(workflow) or None
-    wired = _drop_save_latent(workflow)
-    canvas = column[CANVAS]
-    if MASK not in column or TRIM not in column:
+    if not any(node["type"] == CANVAS for node in workflow["nodes"]):
+        return None
+    # The anchor of a chain has a trim but nothing carried: with no canvas wired, MC Trim trims the
+    # head by `trim_frames` too, so wiring the carried number into it would cut a clip that pinned none.
+    columns_ = [column for column in columns(workflow) if column["canvas"] or column["mask"]]
+    if any(column["canvas"] and not (column["mask"] and column["trim"]) for column in columns_):
         raise ValueError("the workflow has MC: Build Canvas but not the mask and trim nodes")
-    mask, trim = column[MASK], column[TRIM]
-    if not all(any(e.get("name") == "canvas_latent_path" for e in n["inputs"]) for n in (mask, trim)):
+    followers = [node for column in columns_ for node in (column["mask"], column["trim"]) if node]
+    if not all(any(entry.get("name") == "canvas_latent_path" for entry in node["inputs"]) for node in followers):
         raise ValueError("run scripts/resync_workflows.py on this workflow first: the mask and trim nodes "
                          "do not list canvas_latent_path yet")
 
-    carried = fed(workflow, canvas, "tail_frames")
+    canvases = [column["canvas"] for column in columns_ if column["canvas"]]
+    carried = next((source for canvas in canvases if (source := fed(workflow, canvas, "tail_frames"))), None)
     if carried is None:
+        canvas = canvases[0]
         named, positional = canvas.get("widgets_values_named") or {}, canvas.get("widgets_values") or []
         tail = CANVAS_WIDGETS.index("tail_frames")
         number = {
             "id": max(int(node["id"]) for node in workflow["nodes"]) + 1, "type": NUMBER,
-            "pos": [canvas["pos"][0] - 430, canvas["pos"][1]], "size": [300, 90], "flags": {},
+            "pos": free_spot(workflow, [300, 90], canvas["pos"]), "size": [300, 90], "flags": {},
             "order": canvas.get("order", 0), "mode": 0,
             "title": "MC: carried frames (0 = a cut)",
             "inputs": [{"localized_name": "value", "name": "value", "type": "INT", "widget": {"name": "value"}, "link": None}],
@@ -126,18 +171,29 @@ def wire(workflow):
         workflow["nodes"].append(number)
         carried = (number, 0)
 
-    for target in (mask, trim):
-        if _link(workflow, canvas, 0, target, "canvas_latent_path", "STRING"):
-            wired.append(f"{target['type'].removeprefix('TelaSparkMotionContext')}.canvas_latent_path <- Canvas")
-    for target, name in ((canvas, "tail_frames"), (mask, "pin_frames"), (trim, "trim_frames")):
-        if _link(workflow, carried[0], carried[1], target, name, "INT", widget=True):
-            wired.append(f"{target['type'].removeprefix('TelaSparkMotionContext')}.{name} <- one Int node")
+    wired = []
     length = next((fed(workflow, node, "length") for node in workflow["nodes"]
                    if node["type"] == LENGTH_OWNER), None)
-    if length is not None:
-        for target in (canvas, mask):
-            if _link(workflow, length[0], length[1], target, "frames", "INT", widget=True):
-                wired.append(f"{target['type'].removeprefix('TelaSparkMotionContext')}.frames <- the clip length")
+    for column in columns_:
+        canvas, mask, trim, sampler = (column[role] for role in ("canvas", "mask", "trim", "sampler"))
+        for target in (mask, trim):
+            if target and canvas and _link(workflow, canvas, 0, target, "canvas_latent_path", "STRING"):
+                wired.append(f"{target['type'].removeprefix('TelaSparkMotionContext')}.canvas_latent_path <- Canvas")
+        # Pass 2 pins the previous clip's second-pass latent wherever this canvas feeds pass 1. A
+        # workflow saved before the second output has no slot for it yet.
+        if canvas and sampler and (fed(workflow, sampler, "canvas_latent") or (None,))[0] is canvas:
+            while len(canvas["outputs"]) < len(CANVAS_OUTPUTS):
+                canvas["outputs"].append({"name": CANVAS_OUTPUTS[len(canvas["outputs"])], "type": "STRING",
+                                          "slot_index": len(canvas["outputs"]), "links": []})
+            if _link(workflow, canvas, 1, sampler, "upscaling_canvas_latent", "STRING"):
+                wired.append(f"{sampler['type'].removeprefix('TelaSpark')}.upscaling_canvas_latent <- Canvas")
+        for target, name in ((canvas, "tail_frames"), (mask, "pin_frames"), (trim, "trim_frames")):
+            if target and _link(workflow, carried[0], carried[1], target, name, "INT", widget=True):
+                wired.append(f"{target['type'].removeprefix('TelaSparkMotionContext')}.{name} <- one Int node")
+        if length is not None:
+            for target in (canvas, mask):
+                if target and _link(workflow, length[0], length[1], target, "frames", "INT", widget=True):
+                    wired.append(f"{target['type'].removeprefix('TelaSparkMotionContext')}.frames <- the clip length")
     highest = max(int(node["id"]) for node in workflow["nodes"])
     if int(workflow.get("last_node_id", 0)) < highest:
         workflow["last_node_id"] = highest

@@ -36,7 +36,18 @@ def install_comfy_stubs():
     folder_paths.get_filename_list = lambda category: []
     folder_paths.get_full_path_or_raise = lambda category, name: name
     folder_paths.get_temp_directory = lambda: ""
+    folder_paths.get_output_directory = lambda: str(ROOT / "output")
     folder_paths.get_folder_paths = lambda category: []
+
+    def get_save_image_path(filename_prefix, output_dir):
+        # Same contract as ComfyUI's: (folder, filename, counter, subfolder, prefix), folder created.
+        subfolder, _, filename = filename_prefix.rpartition("/")
+        folder = Path(output_dir) / subfolder if subfolder else Path(output_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        counter = sum(1 for existing in folder.iterdir() if existing.name.startswith(filename + "_")) + 1
+        return str(folder), filename, counter, subfolder, filename_prefix
+
+    folder_paths.get_save_image_path = get_save_image_path
     sys.modules.setdefault("folder_paths", folder_paths)
 
     comfy = types.ModuleType("comfy")

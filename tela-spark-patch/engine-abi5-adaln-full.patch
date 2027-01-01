@@ -1012,7 +1012,7 @@ index af95242..a9a4560 100644
  
  bool is_dit_overlay_tensor_name(std::string_view name) noexcept {
 diff --git a/native/src/models/h3/options.cpp b/native/src/models/h3/options.cpp
-index 4d23d35..0708f91 100644
+index 4d23d35..634a80d 100644
 --- a/native/src/models/h3/options.cpp
 +++ b/native/src/models/h3/options.cpp
 @@ -38,8 +38,20 @@ struct ParseState {
@@ -1036,7 +1036,7 @@ index 4d23d35..0708f91 100644
  int parse_nonneg_int(std::string_view key, std::string_view value) {
    const std::string low = ascii_lower(value);
    if (low == "auto" || low == "off") return 0;
-@@ -261,6 +273,23 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
+@@ -261,6 +273,25 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
      if ((sv != options.pack.shift_video || sa != options.pack.shift_audio) && !state.has_knots)
        options.pack.knots.clear();
      options.pack.shift_video = sv, options.pack.shift_audio = sa;
@@ -1057,15 +1057,21 @@ index 4d23d35..0708f91 100644
 +    const float cfg = number<float>(key, value, value);
 +    if (cfg < 0.f) fail(key, value, "must be 0 or more");
 +    options.upscaling_cfg = cfg;
++  } else if (key == "upscaling-canvas-latent") {
++    set_opt_path(options.upscaling_canvas_latent, key, value);
    } else if (key == "guide-megapixels") {
      options.pack.guide_megapixels = positive<double>(key, value, value);
      options.pack.has_explicit_guide_megapixels = true;
-@@ -297,6 +326,13 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
+@@ -297,6 +328,17 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
      options.pack.keyframe_until = ku;
    } else if (key == "canvas") {
      set_opt_path(options.canvas, key, value);
 +  } else if (key == "canvas-latent") {
 +    set_opt_path(options.canvas_latent, key, value);
++  } else if (key == "pass1-latent-out") {
++    set_opt_path(options.pass1_latent_out, key, value);
++  } else if (key == "pass2-latent-out") {
++    set_opt_path(options.pass2_latent_out, key, value);
 +  } else if (key == "canvas-strength") {
 +    const float a = number<float>(key, value, value);
 +    if (!(a > 0.f && a <= 1.f)) fail(key, value, "must be in (0, 1]");
@@ -1075,10 +1081,10 @@ index 4d23d35..0708f91 100644
      options.mask = engine::inpaint::parse_mask_spec(key, value);
    } else if (key == "denoise") {
 diff --git a/native/src/models/h3/options.h b/native/src/models/h3/options.h
-index 1993f27..1e2b5b7 100644
+index 1993f27..5cc3ba4 100644
 --- a/native/src/models/h3/options.h
 +++ b/native/src/models/h3/options.h
-@@ -52,6 +52,26 @@ struct Options : engine::Options {
+@@ -52,6 +52,38 @@ struct Options : engine::Options {
    std::filesystem::path first_frame;
    std::filesystem::path last_frame;
    std::filesystem::path canvas;
@@ -1088,6 +1094,14 @@ index 1993f27..1e2b5b7 100644
 +  // (measured: -8 luma per link, uniform across R/G/B, while the source stayed flat).
 +  // Geometry must be explicit (width/height/frames) because the canvas video no longer supplies it.
 +  std::filesystem::path canvas_latent;
++  // Where to write the latent PASS 1 sampled, so the next clip in a chain can pin it directly with
++  // --canvas-latent. It sits on the grid pass 1 samples again next time, which is why the pixel
++  // round trip (decode to frames, re-encode) is what a chain should avoid: measured byte-identical
++  // pinning in latent space against a VAE round trip that costs ~8 luma per link.
++  std::filesystem::path pass1_latent_out;
++  // Where to write pass 2's latent, on the upscaling grid. The next clip's PASS 2 can pin it the
++  // same way, which removes the bislerp enlargement pass 2 otherwise does internally.
++  std::filesystem::path pass2_latent_out;
 +  // How hard the pinned canvas rows are enforced. 1.0 reproduces them exactly, which also
 +  // copies every artifact they carry, so error compounds down a chain. Below 1.0 the pinned
 +  // rows are blended toward noise (z' = a*z + (1-a)*noise) and their timestep relabelled to
@@ -1102,11 +1116,15 @@ index 1993f27..1e2b5b7 100644
 +  std::vector<lora::File> upscaling_loras;
 +  bool has_explicit_upscaling_loras = false;
 +  float upscaling_cfg = 1.f;
++  // The previous clip's PASS-2 latent (the file pass2-latent-out wrote). When set, pass 2 pins this
++  // instead of upscaling pass 1's own latent: the chain then continues from the frames the viewer
++  // actually saw, which is what makes the join continuous. It sits on the upscaling grid.
++  std::filesystem::path upscaling_canvas_latent;
    engine::MaskSpec mask;
    bool has_explicit_audio_mode = false;
    bool has_explicit_knots = false;
 diff --git a/native/src/models/h3/pack.cpp b/native/src/models/h3/pack.cpp
-index 175b883..2379cc1 100644
+index 175b883..8a5dcbd 100644
 --- a/native/src/models/h3/pack.cpp
 +++ b/native/src/models/h3/pack.cpp
 @@ -6,6 +6,8 @@
@@ -1181,7 +1199,7 @@ index 175b883..2379cc1 100644
    return ctx;
  }
  
-@@ -1049,6 +1069,93 @@ layout::Layout build_uncond_layout(const layout::Layout& cond_layout, const Prom
+@@ -1049,6 +1069,103 @@ layout::Layout build_uncond_layout(const layout::Layout& cond_layout, const Prom
    return layout::regroup(segments, positions, prompt_neg.tags);
  }
  
@@ -1260,6 +1278,16 @@ index 175b883..2379cc1 100644
 +  return out;
 +}
 +
++void write_latent(const std::filesystem::path& file, std::span<const float> latent, int t, int h, int w) {
++  const std::size_t count = std::size_t(model::latent_channels) * std::size_t(t) * std::size_t(h) * std::size_t(w);
++  if (t <= 0 || h <= 0 || w <= 0 || latent.size() != count)
++    fail("write_latent: the latent is not [24, t, h, w]");
++  const TensorView view{Dtype::f32, {model::latent_channels, t, h, w},
++                        reinterpret_cast<const std::byte*>(latent.data()), count * sizeof(float)};
++  const std::pair<std::string, TensorView> tensors[] = {{"latent", view}};
++  write_safetensors(file, tensors);
++}
++
 +std::string canvas_shape_error(const std::vector<std::int64_t>& shape, int t, int h, int w) {
 +  if (shape == std::vector<std::int64_t>({model::latent_channels, t, h, w})) return {};
 +  if (shape.size() != 4 || shape[0] != model::latent_channels || shape[2] <= 0 || shape[3] <= 0)
@@ -1276,7 +1304,7 @@ index 175b883..2379cc1 100644
                                   float final_step_size_scale, float min_raw_t) {
    if (steps < 1) fail("piflow_sigmas: steps must be at least 1");
 diff --git a/native/src/models/h3/pack.h b/native/src/models/h3/pack.h
-index a523336..f90ec11 100644
+index a523336..a14da93 100644
 --- a/native/src/models/h3/pack.h
 +++ b/native/src/models/h3/pack.h
 @@ -4,6 +4,10 @@
@@ -1290,7 +1318,7 @@ index a523336..f90ec11 100644
  #include <vector>
  
  namespace h3::engine {
-@@ -81,4 +85,16 @@ WindowPackContext pack_windows(const Encoded& encoded, const h3_inputs& inputs,
+@@ -81,4 +85,19 @@ WindowPackContext pack_windows(const Encoded& encoded, const h3_inputs& inputs,
  
  layout::Layout build_uncond_layout(const layout::Layout& cond_layout, const Prompt& prompt_neg);
  
@@ -1302,13 +1330,16 @@ index a523336..f90ec11 100644
 +// ComfyUI's comfy.utils.bislerp on a [latent_channels, t, h, w] latent.
 +std::vector<float> upscale_bislerp(std::span<const float> latent, int t, int h, int w, int out_h, int out_w);
 +
++// Writes `latent` [latent_channels, t, h, w] as the "latent" tensor of a safetensors file.
++void write_latent(const std::filesystem::path& file, std::span<const float> latent, int t, int h, int w);
++
 +// Empty when `shape` is [latent_channels, t, h, w]; otherwise why a --canvas-latent of that shape cannot
 +// be pinned on the grid this render's first pass samples.
 +std::string canvas_shape_error(const std::vector<std::int64_t>& shape, int t, int h, int w);
 +
  }
 diff --git a/native/src/models/h3/pipeline.cpp b/native/src/models/h3/pipeline.cpp
-index 205a42e..bfdd60b 100644
+index 205a42e..1d5f0f0 100644
 --- a/native/src/models/h3/pipeline.cpp
 +++ b/native/src/models/h3/pipeline.cpp
 @@ -7,6 +7,7 @@
@@ -1729,7 +1760,7 @@ index 205a42e..bfdd60b 100644
        if (s.crop_plan.active) {
          decoded.frames = engine::inpaint::paste_back_crop(s.canvas_orig_rgb.data(), decoded.frames.data(),
                                                            s.canvas_orig_mask, s.canvas_frames, s.crop_plan,
-@@ -1390,9 +1468,145 @@ class H3Pipeline final : public engine::Pipeline {
+@@ -1390,9 +1468,193 @@ class H3Pipeline final : public engine::Pipeline {
      return decoded;
    }
  
@@ -1814,21 +1845,65 @@ index 205a42e..bfdd60b 100644
 +    }
 +    const double lora_ms = since_ms(mark);
 +
++    // Pass 1's latent is what the next clip in a chain pins: it sits on the grid pass 1 samples.
++    if (!options_.pass1_latent_out.empty())
++      engine::write_latent(options_.pass1_latent_out, first.video, video_t, video_h, video_w);
++
 +    // A cache refresh at the new size would reload the text encoder, so pass 2 packs pass 1's conditioning.
 +    engine::Encoded encoded = std::move(*s.packed);
-+    encoded.canvas.latent = engine::upscale_bislerp(first.video, video_t, video_h, video_w, out_h, out_w);
 +    encoded.canvas.t = video_t, encoded.canvas.h = out_h, encoded.canvas.w = out_w;
-+    // A motion-context chain keeps its pins: the pixel mask is reduced again on the 2K grid, so the
-+    // refine leaves the pinned head as pass 1 made it instead of re-imagining it. The pinned rows are
-+    // the raw enlargement of the 768P ones and decode with contour lines, which is why the carried
-+    // head is trimmed off the delivered clip. Refining it instead was measured worse: two steps from
-+    // denoise 0.5 re-draw the pose, the generated frames follow the new one, and the join loosens.
-+    if (s.has_canvas && !options_.mask.empty()) {
++    // Where pass 2's canvas comes from. Normally pass 1's own latent, upscaled — a bislerp of the
++    // 768P rows. With upscaling-canvas-latent the PINNED rows come from the file instead: the
++    // previous clip's own pass-2 latent, the frames the viewer actually saw, so the head this clip
++    // pins is the one on screen. Only the pinned rows are taken — the file's rest is the empty
++    // latent (zeros), and sampling from zeros renders rubble.
++    encoded.canvas.latent = engine::upscale_bislerp(first.video, video_t, video_h, video_w, out_h, out_w);
++    if (!options_.upscaling_canvas_latent.empty()) {
++      Safetensors canvas_file(options_.upscaling_canvas_latent);
++      (void)expect_float(canvas_file, "latent", {vae::k_latent_channels, video_t, out_h, out_w});
++      std::vector<float> pinned_latent(encoded.canvas.latent.size(), 0.f);
++      read_into(canvas_file, "latent", pinned_latent.data(), pinned_latent.size());
++      // Which rows the mask pins, on the upscaling grid. A row is pinned when its mask is 0 there.
++      std::vector<float> mask_latent;
++      std::vector<int> mask_starts;
++      const engine::inpaint::MaskGrid mask_grid = engine::h3_mask_grid(s.geometry.frames, mask_starts);
++      if (!options_.mask.empty())
++        mask_latent = engine::inpaint::reduce_mask_to_latent(
++            engine::inpaint::load_mask(options_.mask, s.geometry.frames, out_h * 16, out_w * 16),
++            s.geometry.frames, out_h * 16, out_w * 16, mask_grid);
++      const std::size_t row_floats = std::size_t(out_h) * std::size_t(out_w);
++      int from_file = 0;
++      for (int row = 0; row < video_t; ++row) {
++        // A row whose mask is below fully-released reads the canvas, so it takes the file's row: a
++        // ramp's partial rows and a pure pin's 0 rows alike. A fully released row keeps the bislerp
++        // base instead — the file's rows there are zeros, and sampling from zeros renders rubble.
++        // "Released" is 0.98, not 1.0: the mask is an h264 clip, so a written 255 comes back 253
++        // (0.992157) and an exact comparison would call every row pinned.
++        bool takes_canvas = mask_latent.empty();
++        const std::size_t mask_at = std::size_t(row) * row_floats;
++        if (!mask_latent.empty() && mask_latent.size() >= mask_at + row_floats)
++          takes_canvas = mask_latent[mask_at] < 0.98f;
++        if (!takes_canvas) continue;
++        ++from_file;
++        for (int c = 0; c < vae::k_latent_channels; ++c) {
++          const std::size_t at = (std::size_t(c) * std::size_t(video_t) + std::size_t(row)) * row_floats;
++          std::copy_n(pinned_latent.begin() + at, row_floats, encoded.canvas.latent.begin() + at);
++        }
++      }
++      log("upscaling-canvas", std::format("rows from the file={} of {}", from_file, video_t));
++    }
++    // A motion-context chain keeps its pins in BOTH passes. The mask only covers the head: its rows
++    // inside the carried window, which the ramp grades from 0 (pin) to 1 (release) — every row past
++    // the window is already 1 and is sampled freely. Clearing it here (the earlier behaviour) left
++    // the head re-denoised at 2K, so the first frames of the delivered clip were a redraw of the
++    // previous clip's tail rather than a continuation of it, and the join stepped 2.5-3.75x the
++    // natural frame step (measured on two 5-clip chains).
++    if (!options_.mask.empty()) {
 +      std::vector<int> starts;
 +      const engine::inpaint::MaskGrid grid = engine::h3_mask_grid(s.geometry.frames, starts);
 +      encoded.canvas.mask = engine::inpaint::reduce_mask_to_latent(
-+          engine::inpaint::load_mask(options_.mask, s.geometry.frames, out_h * 16, out_w * 16), s.geometry.frames,
-+          out_h * 16, out_w * 16, grid);
++          engine::inpaint::load_mask(options_.mask, s.geometry.frames, out_h * 16, out_w * 16),
++          s.geometry.frames, out_h * 16, out_w * 16, grid);
 +    } else {
 +      encoded.canvas.mask.clear();
 +    }
@@ -1868,6 +1943,10 @@ index 205a42e..bfdd60b 100644
 +                              options_.upscaling_cfg, settings.shift_video, settings.shift_audio, lora_ms, upscale_ms,
 +                              pack_ms, sample_ms));
 +    first = std::move(second);
++    // Pass 2's latent, on the upscaling grid: the next clip's pass 2 can pin it instead of having
++    // run_refine bislerp pass 1's 768P latent up again.
++    if (!options_.pass2_latent_out.empty())
++      engine::write_latent(options_.pass2_latent_out, first.video, video_t, out_h, out_w);
 +  }
 +
    model::Options options_;
@@ -1877,7 +1956,7 @@ index 205a42e..bfdd60b 100644
    engine::Cache cache_;
    const engine::GazeSet* active_gazes_ = nullptr;
    const engine::KeyframeInputs* active_keyframes_ = nullptr;
-@@ -1425,7 +1639,8 @@ void h3_quantize(const engine::Options& common, const fs::path& out_path, cudaSt
+@@ -1425,7 +1687,8 @@ void h3_quantize(const engine::Options& common, const fs::path& out_path, cudaSt
                                 lf.path.filename().string());
      }
    }

@@ -539,7 +539,6 @@ class EnvironmentReportTest(unittest.TestCase):
         comfyui = pathlib.Path(folder) / "comfyui"
         pack = comfyui / "custom_nodes" / "Tela-Spark"
         (pack / "example_workflow").mkdir(parents=True)
-        (pack / "assets").mkdir()
         (comfyui / "models").mkdir(parents=True)
         (comfyui / "input").mkdir(parents=True)
         if with_core:
@@ -575,8 +574,23 @@ class EnvironmentReportTest(unittest.TestCase):
             self.assertIn("diffusion_models/ckpt.safetensors", text)
             self.assertIn("loras/turbo.safetensors", text)
             # The example inputs are named with the folder they ship in.
-            self.assertIn("example_workflow/reference_image.png", text)
-            self.assertIn("assets/example_voice.wav", text)
+            for name in ("reference_image.png", "reference_last_frame.png", "example_voice.wav"):
+                self.assertIn(f"example_workflow/{name}", text)
+
+    def test_a_sampler_inside_a_subgraph_still_names_its_models(self):
+        # The shipped chain example keeps its three samplers inside subgraph definitions.
+        with tempfile.TemporaryDirectory() as folder:
+            pack = self.make_tree(folder, with_core=False)
+            sampler = {"type": "TelaSparkRef2VASampler", "widgets_values_named": {
+                "checkpoint": "inner.safetensors", "text_encoder": "te.safetensors",
+                "video_vae": "vvae.safetensors", "audio_vae": "avae.safetensors"}}
+            chain = {"nodes": [{"id": "clip", "type": "clip-subgraph", "widgets_values": []}],
+                     "definitions": {"subgraphs": [{"id": "clip-subgraph", "nodes": [sampler]}]}}
+            (pack / "example_workflow" / "chain.json").write_text(json.dumps(chain), encoding="utf-8")
+            out = io.StringIO()
+            with patch.object(install.shutil, "which", return_value=None), redirect_stdout(out):
+                install._warn_environment(pack)
+            self.assertIn("diffusion_models/inner.safetensors", out.getvalue())
 
     def test_a_complete_environment_reports_nothing_missing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -589,6 +603,7 @@ class EnvironmentReportTest(unittest.TestCase):
             self.assertIn("ffmpeg/ffprobe: found", text)
             self.assertIn("all 6 found", text)
             self.assertNotIn("not in", text)
+            self.assertNotIn("before running the examples", text, "no copy instruction once the inputs are in place")
 
     def test_the_report_is_read_only(self):
         with tempfile.TemporaryDirectory() as folder:

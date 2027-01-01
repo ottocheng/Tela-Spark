@@ -24,4 +24,4 @@ DisplayName = "Tela-Spark"
 # runnable on any machine, cloned or in place inside custom_nodes.
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-norecursedirs = ["tela", ".runtime", "assets", "js", "tela-spark-patch", "example_workflow"]
+norecursedirs = ["tela", ".runtime", "js", "tela-spark-patch", "example_workflow"]

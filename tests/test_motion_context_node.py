@@ -1,4 +1,5 @@
 """Tests for the motion-context chain nodes (canvas, mask, trim)."""
+import importlib.util
 import json
 import os
 import pathlib
@@ -93,6 +94,19 @@ def _write_gray_video(path, frames, size=(64, 96)):
 
 
 class MotionContextArithmeticTest(unittest.TestCase):
+    def test_a_saved_pass2_latent_relocates_onto_the_upscaling_grid(self):
+        # The pass-2 canvas is the previous clip's OWN pass-2 latent, relocated the same way the pass-1
+        # canvas is. Same rows in, same pinned rows out — only the grid it arrives on differs.
+        lat = _rows(72, height=68, width=120)          # a 2K (upscaling-grid) latent
+        canvas = _canvas_of(lat, 243, 22, False)
+        self.assertEqual(tuple(canvas.shape), (24, 72, 68, 120))
+        pinned = [i for i, start in enumerate(motion_context_node._latent_starts(243)) if start < 22]
+        self.assertEqual(pinned, [0, 1, 2, 3, 4, 5, 6])
+        # the while rows it pins are the tail of the saved latent, not its head
+        for slot, row in enumerate(pinned):
+            self.assertEqual(float(canvas[:, row].max()), float(72 - 7 + slot + 1))
+        self.assertTrue(bool((canvas[:, 7:] == 0).all()), "rows past the pin window stay empty")
+
     def test_check_h3_frames_accepts_only_17n_plus_5(self):
         # H3 renders only 17*n + 5 frames.
         self.assertEqual(motion_context_node._check_h3_frames(5, "clip"), 5)
@@ -113,6 +127,36 @@ class MotionContextArithmeticTest(unittest.TestCase):
         self.assertEqual(trimmed["waveform"].shape[-1], 22667)
         self.assertEqual(trimmed["waveform"][0, 0, 0].item(), 29333)
         self.assertEqual(trimmed["sample_rate"], 32000)
+
+    def test_trim_drops_frames_from_the_tail_and_the_matching_audio(self):
+        # At a join the next clip's first delivered frame re-covers about the last 16 frames of this
+        # one, so the earlier clip of each seam drops them from its end; `tail_frames` is 0 on the
+        # last clip and on a workflow that does not assemble a film.
+        images = torch.arange(39 * 2 * 2 * 3, dtype=torch.float32).reshape(39, 2, 2, 3)
+        audio = {"waveform": torch.arange(39000, dtype=torch.float32).reshape(1, 1, 39000), "sample_rate": 32000}
+        # The anchor of a chain carries nothing, so its head stays and only the tail goes.
+        kept, trimmed = motion_context_node.TelaMotionContextTrim.execute(images, 22, audio, True, "", 17).args
+        self.assertEqual(tuple(kept.shape), (22, 2, 2, 3))
+        torch.testing.assert_close(kept, images[:22])
+        self.assertEqual(trimmed["waveform"].shape[-1], 22000)
+        self.assertEqual(trimmed["waveform"][0, 0, -1].item(), 21999)
+        # A continuation loses both, and 22 carried in front plus 17 behind is the whole clip.
+        with self.assertRaisesRegex(ValueError, "nothing would be left"):
+            motion_context_node.TelaMotionContextTrim.execute(images, 22, audio, True, "wired", 17)
+        kept, trimmed = motion_context_node.TelaMotionContextTrim.execute(images, 5, audio, True, "wired", 17).args
+        torch.testing.assert_close(kept, images[5:22])
+        # round(39000 * 5 / 39) = 5000 samples off the front and 17000 off the back.
+        self.assertEqual(trimmed["waveform"][0, 0, 0].item(), 5000)
+        self.assertEqual(trimmed["waveform"].shape[-1], 17000)
+        kept, trimmed = motion_context_node.TelaMotionContextTrim.execute(images, 22, audio, False, "wired", 17).args
+        torch.testing.assert_close(kept, images)
+        self.assertIs(trimmed, audio)
+
+    def test_the_trim_node_lists_tail_frames_last(self):
+        # Saved workflows store widget values by position; a new widget goes last.
+        ports = {port["id"]: port for port in motion_context_node.TelaMotionContextTrim.define_schema().inputs}
+        self.assertEqual(list(ports)[-1], "tail_frames")
+        self.assertEqual(ports["tail_frames"]["default"], 0)
 
     def test_pinned_rows_are_starts_below_tail_frames(self):
         # 39-frame starts: 0,1,5,9,13,17,18,22,26,30,34,35; below 22 -> rows 0..6.
@@ -159,14 +203,77 @@ class MotionContextArithmeticTest(unittest.TestCase):
         canvas = motion_context_node.TelaMotionContextCanvasLatent.define_schema()
         self.assertEqual(canvas.display_name, "Tela-Spark MC: Build Canvas")
         self.assertEqual([port["id"] for port in canvas.inputs],
-                         ["frames", "tail_frames", "enabled", "geiru_drop", "video_path"])
+                         ["frames", "tail_frames", "enabled", "geiru_drop", "video_path",
+                          "latent_path", "upscaling_latent_path"])
         self.assertEqual(next(port for port in canvas.inputs if port["id"] == "tail_frames")["min"], 0)
         mask = motion_context_node.TelaMotionContextMask.define_schema()
         self.assertEqual(next(port for port in mask.inputs if port["id"] == "pin_frames")["min"], 0)
 
-    def test_the_save_latent_node_is_gone(self):
-        # The canvas comes from the previous clip's video; nothing saves or loads a latent any more.
-        self.assertFalse(hasattr(motion_context_node, "TelaMotionContextSaveLatent"))
+    def test_the_save_latent_node_is_back(self):
+        # A chain pins a saved latent when it can: the carry then costs no VAE round trip and no
+        # resize, which is what makes the pinned rows byte-identical to the previous render's.
+        self.assertTrue(hasattr(motion_context_node, "TelaMotionContextSaveLatent"))
+        canvas = motion_context_node.TelaMotionContextCanvasLatent.define_schema()
+        latent = next(port for port in canvas.inputs if port["id"] == "latent_path")
+        self.assertTrue(latent["optional"], "latent_path is optional: video_path still works")
+
+    def test_the_save_node_writes_one_clip_under_a_name_the_prune_script_protects(self):
+        # It is the only latent writer on a one-pass render, so its default file name has to carry the
+        # `_p1` marker: prune_latents keeps a project's newest `_p1`/`_p2` pair and sweeps the rest.
+        spec = importlib.util.spec_from_file_location("prune_latents", ROOT / "scripts" / "prune_latents.py")
+        prune_latents = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(prune_latents)
+        default = next(port for port in motion_context_node.TelaMotionContextSaveLatent.define_schema().inputs
+                       if port["id"] == "filename_prefix")["default"]
+        store = {}
+        with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)) as dirs, \
+                _safetensors_store(store):
+            output, _input, _temp = dirs
+            motion_context_node.TelaMotionContextSaveLatent.execute({"samples": torch.ones((1, 24, 12, 2, 2))}, default)
+            saved = list(store)
+            self.assertTrue(prune_latents.is_chain_link(pathlib.Path(saved[0]).name), saved)
+            self.assertEqual(pathlib.Path(saved[0]).parent, output / "tela_mc")
+        self.assertEqual(tuple(store[saved[0]]["latent"].shape), (24, 12, 2, 2), "a canvas-sized [c, t, h, w] latent")
+        self.assertEqual(store[saved[0]]["latent"].dtype, torch.float32)
+        with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)), \
+                _safetensors_store({}) as empty:
+            with self.assertRaisesRegex(ValueError, "one clip"):
+                motion_context_node.TelaMotionContextSaveLatent.execute(
+                    {"samples": torch.ones((2, 24, 12, 2, 2))}, default)
+        self.assertEqual(empty, {}, "a batch is refused before anything is written")
+
+    def test_a_bad_upscaling_latent_path_is_named_in_the_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            with _comfy_dirs(root):
+                outside = root / "outside" / "p2.safetensors"
+                outside.parent.mkdir(parents=True, exist_ok=True)
+                outside.write_bytes(b"safetensors")
+                with self.assertRaisesRegex(ValueError, "upscaling_latent_path"):
+                    motion_context_node.TelaMotionContextCanvasLatent.execute(
+                        39, 22, True, False, "", "", str(outside))
+
+    def test_saved_latents_feed_both_outputs_and_the_video_is_not_read(self):
+        # `latent_path` is the previous clip's first-pass latent and `upscaling_latent_path` its
+        # second-pass one. Each is copied into the pin window on its own grid; a `video_path` set
+        # beside them is never read.
+        store = {}
+        with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)) as dirs, \
+                _safetensors_store(store), patch.object(motion_context_node, "_reencoded_tail") as reencode:
+            output, _input, _temp = dirs
+            first, second = output / "prev_p1.safetensors", output / "prev_p2.safetensors"
+            for path, grid in ((first, (48, 84)), (second, (68, 120))):
+                path.write_bytes(b"safetensors")
+                store[str(path.resolve())] = {"latent": _rows(12, *grid)}
+            out = motion_context_node.TelaMotionContextCanvasLatent.execute(
+                39, 22, True, False, str(output / "prev.mp4"), str(first), str(second))
+            canvases = [store[str(pathlib.Path(p).resolve())]["latent"] for p in out.args]
+        reencode.assert_not_called()
+        self.assertEqual([tuple(c.shape) for c in canvases], [(24, 12, 48, 84), (24, 12, 68, 120)])
+        for canvas in canvases:
+            for slot in range(7):   # the tail's rows 5..11 land in the pin window
+                torch.testing.assert_close(canvas[:, slot], torch.full((24, *canvas.shape[2:]), float(5 + slot + 1)))
+            self.assertEqual(torch.count_nonzero(canvas[:, 7:]).item(), 0)
 
     def test_zero_carried_frames_is_a_cut_and_reads_nothing(self):
         # Carried frames are not a suggestion: pinned in front of a prompt that opens on a new shot, the
@@ -217,6 +324,35 @@ class MotionContextArithmeticTest(unittest.TestCase):
         kept, trimmed = motion_context_node.TelaMotionContextTrim.execute(images, 22, audio, True, "").args
         torch.testing.assert_close(kept, images)
         self.assertIs(trimmed, audio)
+
+    def test_the_mask_holds_the_pin_by_default_and_grades_it_with_the_ramp_on(self):
+        # The mask is an 8x8 grey clip whose frame luma is the release of that frame: 0 pins the
+        # previous clip's row, 255 lets the sampler take it. A partly released row is re-noised, so
+        # the head is redrawn rather than copied: on the example's near-static shot every join stepped
+        # 5.1-5.8 luma, against 2.7-2.9 with the pin held. So the
+        # default holds the window at 0, and `ramp` grades it 0 -> 1 for those who want the model to
+        # take the head over gradually.
+        def luma(mask_path):
+            result = subprocess.run(["ffmpeg", "-v", "error", "-i", mask_path, "-f", "rawvideo",
+                                     "-pix_fmt", "gray", "-"], capture_output=True)
+            if result.returncode:
+                raise unittest.SkipTest(f"ffmpeg cannot read the mask: {result.stderr.decode()[:200]}")
+            raw = result.stdout
+            return [sum(raw[at:at + 64]) / 64 for at in range(0, len(raw), 64)]
+
+        with tempfile.TemporaryDirectory() as folder, _comfy_dirs(pathlib.Path(folder)):
+            held = luma(motion_context_node.TelaMotionContextMask.execute(39, 22, True, "wired").args[0])
+            graded = luma(motion_context_node.TelaMotionContextMask.execute(39, 22, True, "wired", ramp=True).args[0])
+            default = next(port for port in motion_context_node.TelaMotionContextMask.define_schema().inputs
+                           if port["id"] == "ramp")["default"]
+        self.assertIs(default, False)
+        self.assertEqual((len(graded), len(held)), (39, 39))
+        self.assertLess(graded[0], 3)
+        self.assertGreater(graded[21], 248)
+        self.assertTrue(all(b - a > -4 for a, b in zip(graded, graded[1:])), graded)
+        self.assertTrue(all(value > 250 for value in graded[22:]), graded)
+        self.assertTrue(all(value < 3 for value in held[:22]), held)
+        self.assertTrue(all(value > 250 for value in held[22:]), held)
 
     def test_canvas_refuses_videos_outside_comfy_directories(self):
         with tempfile.TemporaryDirectory() as folder:

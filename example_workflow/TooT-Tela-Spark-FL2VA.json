@@ -2,14 +2,14 @@
  "id": "84079a79-3080-4835-af92-abfafe155a0f",
  "revision": 0,
  "last_node_id": 22,
- "last_link_id": 39,
+ "last_link_id": 40,
  "nodes": [
   {
    "id": 1,
    "type": "LoadImage",
    "pos": [
-    469.1925837320574,
-    180.5337918660287
+    469,
+    181
    ],
    "size": [
     320,
@@ -77,7 +77,7 @@
     183.78757116196553
    ],
    "size": [
-    380,
+    555,
     130
    ],
    "flags": {},
@@ -427,12 +427,12 @@
    "id": 9,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    473.07510304842833,
-    736.3280536910687
+    469,
+    921
    ],
    "size": [
-    315.0575090589152,
-    321.910079986717
+    315,
+    322
    ],
    "flags": {},
    "order": 4,
@@ -475,12 +475,12 @@
    "id": 11,
    "type": "CreateVideo",
    "pos": [
-    1790.6657060440643,
+    1991.3102841167356,
     188.64950251909835
    ],
    "size": [
-    233.95199144217008,
-    190.00004714825334
+    234,
+    190
    ],
    "flags": {},
    "order": 14,
@@ -582,12 +582,12 @@
    "id": 12,
    "type": "SaveVideo",
    "pos": [
-    2187.045789776123,
+    2387.6903678487943,
     186.21230156216058
    ],
    "size": [
-    516.3229988194942,
-    383.92385472677415
+    516,
+    106
    ],
    "flags": {},
    "order": 15,
@@ -666,8 +666,8 @@
    "id": 14,
    "type": "TelaSparkMotionContextCanvasLatent",
    "pos": [
-    827.4106469149008,
-    712.8590666946458
+    826,
+    722
    ],
    "size": [
     380,
@@ -721,6 +721,24 @@
      "widget": {
       "name": "video_path"
      }
+    },
+    {
+     "localized_name": "latent_path",
+     "name": "latent_path",
+     "type": "STRING",
+     "widget": {
+      "name": "latent_path"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_latent_path",
+     "name": "upscaling_latent_path",
+     "type": "STRING",
+     "widget": {
+      "name": "upscaling_latent_path"
+     },
+     "link": null
     }
    ],
    "outputs": [
@@ -733,6 +751,14 @@
       33,
       34
      ]
+    },
+    {
+     "name": "upscaling_canvas_latent_path",
+     "type": "STRING",
+     "slot_index": 1,
+     "links": [
+      40
+     ]
     }
    ],
    "title": "MC: Build Canvas",
@@ -744,6 +770,8 @@
     22,
     true,
     true,
+    "",
+    "",
     ""
    ],
    "widgets_values_named": {
@@ -751,19 +779,21 @@
     "tail_frames": 22,
     "enabled": true,
     "geiru_drop": true,
-    "video_path": ""
+    "video_path": "",
+    "latent_path": "",
+    "upscaling_latent_path": ""
    }
   },
   {
    "id": 15,
    "type": "TelaSparkMotionContextMask",
    "pos": [
-    825.5864842354749,
-    1054.0582293740724
+    826,
+    1004
    ],
    "size": [
     380,
-    110
+    130
    ],
    "flags": {},
    "order": 9,
@@ -800,6 +830,15 @@
      "name": "canvas_latent_path",
      "type": "STRING",
      "link": 33
+    },
+    {
+     "localized_name": "ramp",
+     "name": "ramp",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "ramp"
+     },
+     "link": null
     }
    ],
    "outputs": [
@@ -819,24 +858,26 @@
    "widgets_values": [
     90,
     22,
-    true
+    true,
+    false
    ],
    "widgets_values_named": {
     "frames": 90,
     "pin_frames": 22,
-    "enabled": true
+    "enabled": true,
+    "ramp": false
    }
   },
   {
    "id": 16,
    "type": "TelaSparkMotionContextTrim",
    "pos": [
-    1788.1836486277964,
-    428.95004079661027
+    1988.8282267004677,
+    439.0
    ],
    "size": [
     380,
-    130
+    146
    ],
    "flags": {},
    "order": 13,
@@ -877,6 +918,15 @@
      "name": "canvas_latent_path",
      "type": "STRING",
      "link": 34
+    },
+    {
+     "localized_name": "tail_frames",
+     "name": "tail_frames",
+     "type": "INT",
+     "widget": {
+      "name": "tail_frames"
+     },
+     "link": null
     }
    ],
    "outputs": [
@@ -903,19 +953,21 @@
    },
    "widgets_values": [
     22,
-    true
+    true,
+    0
    ],
    "widgets_values_named": {
     "trim_frames": 22,
-    "enabled": true
+    "enabled": true,
+    "tail_frames": 0
    }
   },
   {
    "id": 19,
    "type": "PrimitiveBoolean",
    "pos": [
-    834.4904914125084,
-    575.786698273593
+    826,
+    576
    ],
    "size": [
     300,
@@ -965,12 +1017,12 @@
    "id": 20,
    "type": "TelaSparkFL2VASampler",
    "pos": [
-    1246.8090766123012,
+    1436.4536546849724,
     181.9390645694745
    ],
    "size": [
-    499.865196994617,
-    698
+    511,
+    1354
    ],
    "flags": {},
    "order": 11,
@@ -1375,6 +1427,33 @@
      "link": 27
     },
     {
+     "localized_name": "pass1_latent_out",
+     "name": "pass1_latent_out",
+     "type": "STRING",
+     "widget": {
+      "name": "pass1_latent_out"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "pass2_latent_out",
+     "name": "pass2_latent_out",
+     "type": "STRING",
+     "widget": {
+      "name": "pass2_latent_out"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "upscaling_canvas_latent",
+     "name": "upscaling_canvas_latent",
+     "type": "STRING",
+     "widget": {
+      "name": "upscaling_canvas_latent"
+     },
+     "link": 40
+    },
+    {
      "localized_name": "canvas_strength",
      "name": "canvas_strength",
      "shape": 7,
@@ -1527,6 +1606,8 @@
     0,
     "auto",
     "",
+    "",
+    "",
     1,
     "",
     "",
@@ -1574,6 +1655,8 @@
     "keyframe_until": 0,
     "cuda_graph": "auto",
     "pins": "",
+    "pass1_latent_out": "",
+    "pass2_latent_out": "",
     "canvas_strength": 1,
     "ref_mask": "",
     "dwd_adapter": "",
@@ -1590,8 +1673,8 @@
    "id": 21,
    "type": "LoadImage",
    "pos": [
-    469.1925837320574,
-    610.5337918660287
+    469,
+    551
    ],
    "size": [
     320,
@@ -1655,8 +1738,8 @@
    "id": 22,
    "type": "PrimitiveInt",
    "pos": [
-    397.4106469149008,
-    712.8590666946458
+    826,
+    1190
    ],
    "size": [
     300,
@@ -1808,7 +1891,7 @@
    15,
    0,
    20,
-   46,
+   49,
    "STRING"
   ],
   [
@@ -1906,6 +1989,14 @@
    15,
    0,
    "INT"
+  ],
+  [
+   40,
+   14,
+   1,
+   20,
+   47,
+   "STRING"
   ]
  ],
  "groups": [
@@ -1926,9 +2017,9 @@
    "title": "Reference",
    "bounding": [
     456,
-    106,
-    345.92087558730145,
-    969.360894178993
+    101,
+    346,
+    1166
    ],
    "color": "#3f789e",
    "flags": {}
@@ -1939,7 +2030,7 @@
    "bounding": [
     810.9567790296089,
     108.40898264521938,
-    407.20753588516754,
+    593.6445780726713,
     380.38935406698556
    ],
    "color": "#3f789e",
@@ -1949,10 +2040,10 @@
    "id": 4,
    "title": "Motion Context",
    "bounding": [
-    813.6199770584415,
-    502.613552340578,
-    404.2013498952118,
-    715.3377011744235
+    814,
+    496,
+    404,
+    808
    ],
    "color": "#3f789e",
    "flags": {}
@@ -1961,10 +2052,10 @@
    "id": 5,
    "title": "Generate",
    "bounding": [
-    1231.3811459902915,
+    1421.0257240629628,
     109.78266504794368,
     530.9598254336124,
-    1402.3225740131577
+    1450
    ],
    "color": "#3f789e",
    "flags": {}
@@ -1973,7 +2064,7 @@
    "id": 6,
    "title": "Output",
    "bounding": [
-    1775.940526618227,
+    1976.5851046908983,
     110.19824653823748,
     951.3490155659056,
     664.7718301435407
@@ -1987,8 +2078,8 @@
   "ds": {
    "scale": 0.9,
    "offset": [
-    416,
-    110
+    60,
+    60
    ]
   }
  },

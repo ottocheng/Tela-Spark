@@ -3,20 +3,24 @@
 MiniMax's Motion Context pins a run of frames from the previous clip as never-denoised rows at the
 head of the new clip, so the new clip continues from poses that already exist, and takes them off
 the delivered result. Tela has no such node; its canvas + mask path does the job when the canvas is
-the previous clip's own frames, brought back to the grid the next clip's first pass samples:
+the previous clip's own frames, brought back to the grid each pass samples:
 
-    MC: Build Canvas   takes the previous clip's delivered video, resizes its last carried frames to
-                       the pass-1 size for the clip's shape and re-encodes them with the FP16 VAE
-    MC: Build mask     black over exactly the carried span
-    MC: Trim pinned head  takes the carried span off the saved video
+    MC: Build Canvas       copies the previous clip's latents into the pin window: `latent_path`,
+                           the first-pass latent pass 1 pins, and `upscaling_latent_path`, the
+                           second-pass one pass 2 pins. With only a video, its last carried frames
+                           are resized to the pass-1 size and re-encoded with the FP16 VAE instead.
+    MC: Build mask         a 0->1 ramp over the carried span
+    MC: Trim pinned head   takes the carried span off the saved video, and the tail the next clip
+                           re-covers
 
-The carried frames are the ones the viewer saw, not the first pass's latent: a 2K two-pass render
-delivers refined frames, and a continuation that starts from the unrefined latent re-draws them.
+On a two-pass render the sampler writes both latents (`Pass 1 Latent Out`, `Pass 2 Latent Out`) and
+hands their paths on as outputs, so a chain can be wired inside one graph and each clip waits for
+the one before it. Carrying the delivered video instead costs a VAE round trip per link, and pass 2
+then pins an enlargement of the 768P rows rather than the frames the viewer saw.
 
-ComfyUI has no memory between queue items, so `video_path` is a field you type the previous run's
-path into. The canvas node decides and the other two follow it through `canvas_latent_path`: when
-it found nothing to carry — no previous clip, a blank path, a missing file, carried frames 0 (a
-cut) — nothing is pinned and nothing trimmed, and the render starts from the empty latent.
+The canvas node decides and the other two follow it through `canvas_latent_path`: when it found
+nothing to carry — no previous clip, a blank path, a missing file, carried frames 0 (a cut) —
+nothing is pinned, only the tail is trimmed, and the render starts from the empty latent.
 """
 
 import json
@@ -229,8 +233,8 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
             node_id="TelaSparkMotionContextCanvasLatent",
             display_name="Tela-Spark MC: Build Canvas",
             category="Tela-Spark",
-            description="Carry the previous clip's delivered video into this render's pin window: its last "
-                        "carried frames, resized to the pass-1 size and re-encoded.",
+            description="Carry the previous clip into this render's pin window, from its latents or "
+                        "from its delivered video.",
             inputs=[
                 io.Int.Input("frames", default=39, min=5, max=14400, display_name="frames",
                              tooltip="The full length of the clip being generated. Must be 17 * n + 5 "
@@ -252,39 +256,74 @@ class TelaMotionContextCanvasLatent(io.ComfyNode):
                                          "and its motion winds down, which stiffens the motion after "
                                          "the join; 17 frames is one whole latent cycle, so the "
                                          "arithmetic stays exact."),
-                io.String.Input("video_path", display_name="video_path", multiline=False,
+                io.String.Input("video_path", display_name="video_path", multiline=False, optional=True,
                                 tooltip="The previous clip's delivered video: a path inside ComfyUI's output, "
                                         "input or temp folder. Its last carried frames are resized to the "
                                         "pass-1 size for its shape (1344x768, 768x1344 or 768x768) and "
                                         "re-encoded with the FP16 video VAE. A field you type the path "
-                                        "into, not a socket: carrying the previous run is a dependency "
-                                        "cycle inside one graph. Blank, or not rendered yet, carries nothing."),
+                                        "into: the previous clip's video exists only once that clip "
+                                        "has rendered, so a chain that carries video is queued one "
+                                        "clip at a time. Blank, or not rendered yet, carries nothing."),
+                io.String.Input("latent_path", display_name="latent_path", multiline=False, optional=True,
+                                tooltip="The previous clip's FIRST-PASS latent: the file the sampler's Pass 1 "
+                                        "Latent Out writes (wire pass1_latent_path here). The same carry "
+                                        "without the VAE round trip or the resize, which is why it pins "
+                                        "byte-identically. Preferred over video_path when both are set. It "
+                                        "has to be on the grid this render's pass 1 samples; the engine "
+                                        "refuses one on another grid by name."),
+                io.String.Input("upscaling_latent_path", display_name="upscaling_latent_path", multiline=False,
+                                optional=True,
+                                tooltip="The previous clip's SECOND-PASS latent: the file the sampler's Pass 2 "
+                                        "Latent Out writes (wire pass2_latent_path here), the frames the "
+                                        "viewer actually saw. This node relocates its tail rows onto the "
+                                        "upscaling grid and writes them as the pass-2 canvas, so pass 2 pins "
+                                        "the clip that is on screen rather than an enlargement of its own "
+                                        "pass 1. Wire the output into the sampler's Upscaling Canvas Latent."),
             ],
             outputs=[
                 io.String.Output("canvas_latent_path", display_name="canvas_latent_path",
                                  tooltip="Wire this into the sampler's Canvas Latent input."),
+                io.String.Output("upscaling_canvas_latent_path", display_name="upscaling_canvas_latent_path",
+                                 tooltip="Wire this into the sampler's Upscaling Canvas Latent input. Empty "
+                                         "when upscaling_latent_path is blank."),
             ],
         )
 
     @classmethod
-    def execute(cls, frames, tail_frames, enabled=True, geiru_drop=False, video_path=""):
+    def execute(cls, frames, tail_frames, enabled=True, geiru_drop=False, video_path="", latent_path="",
+                upscaling_latent_path=""):
         if not enabled or int(tail_frames) == 0:
-            return io.NodeOutput("")
+            return io.NodeOutput("", "")
         full = _check_h3_frames(frames, "The canvas length")
         keep = int(tail_frames)
         if keep >= full:
             raise ValueError(
                 f"tail_frames ({keep}) must be below frames ({full}); nothing would be sampled."
             )
+        from safetensors.torch import load_file  # here, not at module scope: the tests patch this one
+
+        # The pass-2 canvas: the previous clip's OWN pass-2 latent, relocated onto the upscaling grid.
+        # Same relocation as the pass-1 canvas below, only the grid it arrives on differs. Without it
+        # pass 2 upsamples its own pass 1, which is not what the viewer saw.
+        upscaling = _inside_comfy(upscaling_latent_path, "upscaling_latent")
+        upscaling_canvas = ""
+        if upscaling is not None:
+            upscaling_canvas = _write_canvas(load_file(str(upscaling))["latent"], full, keep, geiru_drop)
+        # A saved latent wins: it is already on the grid pass 1 samples, so the carry costs no VAE
+        # round trip and no resize; the pin is then byte-identical to the previous render's row.
+        previous = _inside_comfy(latent_path, "latent")
+        if previous is not None:
+            return io.NodeOutput(
+                _write_canvas(load_file(str(previous))["latent"], full, keep, geiru_drop), upscaling_canvas)
         source = _inside_comfy(video_path, "video")
         if source is None:
-            return io.NodeOutput("")
+            return io.NodeOutput("", upscaling_canvas)
         # The 17 extra frames end the re-encoded window the way the clip itself ends, so the canvas
         # builder's Geiru drop takes the same rows it always did. Any carried count works: the window
         # is encoded as a whole number of latent steps, and the builder pins the rows that start
         # below the count.
         tail = _reencoded_tail(source, _round_up_to_h3(keep + (17 if geiru_drop else 0)))
-        return io.NodeOutput(_write_canvas(tail, full, keep, geiru_drop))
+        return io.NodeOutput(_write_canvas(tail, full, keep, geiru_drop), upscaling_canvas)
 
 
 class TelaMotionContextMask(io.ComfyNode):
@@ -310,6 +349,13 @@ class TelaMotionContextMask(io.ComfyNode):
                 io.String.Input("canvas_latent_path", optional=True, force_input=True, display_name="canvas_latent_path",
                                 tooltip="The Canvas node's canvas_latent_path output. When it is empty "
                                         "there is nothing to continue from, so no frame is pinned."),
+                io.Boolean.Input("ramp", default=False, optional=True, display_name="ramp",
+                                 tooltip="On grades the pin from 0 to 1 across the carried window, so "
+                                         "the model takes the head over gradually. Each released row "
+                                         "is re-noised, so the head is redrawn rather than copied: on "
+                                         "a near-static shot every join stepped 5.1-5.8 luma against "
+                                         "2.7-2.9 with the pin held. Off holds the whole "
+                                         "window at 0, a byte-exact copy of the previous clip's rows."),
             ],
             outputs=[
                 io.String.Output("mask_path", display_name="mask_path",
@@ -318,7 +364,7 @@ class TelaMotionContextMask(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, frames, pin_frames, enabled=True, canvas_latent_path=None):
+    def execute(cls, frames, pin_frames, enabled=True, canvas_latent_path=None, ramp=False):
         import numpy as np
 
         if not enabled or int(pin_frames) == 0 or canvas_latent_path == "":
@@ -329,9 +375,16 @@ class TelaMotionContextMask(io.ComfyNode):
             raise ValueError(
                 f"pin_frames ({pin}) must be below frames ({full}); otherwise nothing is sampled."
             )
-        # The engine turns luma into the mask: 0 pins a row, 1 lets the sampler noise it.
+        # The engine turns luma into the mask: 0 pins a row, 1 lets the sampler noise it, and a value
+        # between them is a partial release — the row is denoised at a timestep of its own and its
+        # velocity is scaled so it keeps following the previous clip while the model works on it.
+        # `ramp` grades the window from 0 to 1 so the model takes the head over gradually; each
+        # released row is re-noised, so the head is a redraw. Off, the default, holds it all at 0:
+        # a byte-exact copy of the previous clip's rows.
         mask = np.zeros((full, 8, 8, 3), np.uint8)
         mask[pin:] = 255
+        if ramp and pin > 1:
+            mask[:pin] = (np.linspace(0.0, 1.0, pin) * 255).astype(np.uint8)[:, None, None, None]
         root = Path(folder_paths.get_temp_directory()) / "tela-spark-mc"
         root.mkdir(parents=True, exist_ok=True)
         path = Path(tempfile.mkdtemp(dir=root)) / "mask.mp4"
@@ -365,6 +418,12 @@ class TelaMotionContextTrim(io.ComfyNode):
                 io.String.Input("canvas_latent_path", optional=True, force_input=True, display_name="canvas_latent_path",
                                 tooltip="The Canvas node's canvas_latent_path output. When it is empty "
                                         "there was no carried head, so nothing is trimmed."),
+                io.Int.Input("tail_frames", default=0, min=0, max=14400, display_name="tail_frames",
+                             tooltip="Frames to drop from the END of the clip; the audio is cut to match. "
+                                     "At a join the next clip's first delivered frame re-covers about the "
+                                     "last 16 frames of this one (measured with 22 carried on 243-frame "
+                                     "clips), so the earlier clip of each seam drops them. 0 on the last "
+                                     "clip, and 0 when the clips are not assembled into one film."),
             ],
             outputs=[
                 io.Image.Output("images", display_name="images",
@@ -376,21 +435,86 @@ class TelaMotionContextTrim(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, images, trim_frames, audio=None, enabled=True, canvas_latent_path=None):
+    def execute(cls, images, trim_frames, audio=None, enabled=True, canvas_latent_path=None, tail_frames=0):
         cut = int(trim_frames) if enabled and canvas_latent_path != "" else 0
-        count = int(images.shape[0])
-        if cut == 0:
+        end = int(images.shape[0])
+        drop = int(tail_frames) if enabled else 0
+        if cut == 0 and drop == 0:
             return io.NodeOutput(images.detach().cpu().contiguous(), audio)
-        if cut >= count:
+        if cut + drop >= end:
             raise ValueError(
-                f"trim_frames ({cut}) must be below the clip length ({count}); "
+                f"trim_frames ({cut}) + tail_frames ({drop}) must be below the clip length ({end}); "
                 f"nothing would be left."
             )
-        kept = images[cut:].detach().cpu().contiguous()
+        kept = images[cut: end - drop].detach().cpu().contiguous()
         if audio is None:
             return io.NodeOutput(kept, None)
         samples = int(audio["waveform"].shape[-1])
-        span = int(round(samples * cut / count))
+        head = int(round(samples * cut / end))
+        tail = int(round(samples * drop / end))
         trimmed = dict(audio)
-        trimmed["waveform"] = audio["waveform"][..., span:].contiguous()
+        trimmed["waveform"] = audio["waveform"][..., head: samples - tail].contiguous()
         return io.NodeOutput(kept, trimmed)
+
+
+class TelaMotionContextSaveLatent(io.ComfyNode):
+    """Write this clip's latent so the next clip can pin it directly.
+
+    It is the sampler's final latent: pass 2 on a two-pass render, which only `upscaling_latent_path`
+    accepts, and the only latent on a one-pass render, which `latent_path` accepts. On a two-pass
+    render the sampler's `Pass 1 Latent Out` and `Pass 2 Latent Out` are the better route: the engine
+    writes both during the render and their paths are outputs, so no typed path is needed.
+    Measured on a 1088x1920 chain: pinning a saved latent is byte-identical (mean abs 0.00000000
+    across every pinned row), while the pixel round trip (decode, resize, re-encode) cost about 8
+    luma per link, uniform across R/G/B.
+    """
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaSparkMotionContextSaveLatent",
+            display_name="Tela-Spark MC: Save clip latent",
+            category="Tela-Spark",
+            description="Save this clip's final latent so the next clip can pin it with no "
+                        "decode/re-encode round trip and no resampling.",
+            is_output_node=True,
+            inputs=[
+                io.Latent.Input("latent", display_name="latent",
+                                tooltip="The sampler's video_latent output: pass 2 on a two-pass render "
+                                        "(feed the file to the next clip's upscaling_latent_path), the only "
+                                        "latent on a one-pass render (feed it to latent_path)."),
+                io.String.Input("filename_prefix", default="tela_mc/latent_p1",
+                                display_name="filename_prefix",
+                                tooltip="Saved under ComfyUI's output folder, so a manual clean-up "
+                                        "of output/ finds every latent in one place. Keep the `_p1` "
+                                        "at the end: scripts/prune_latents.py tells a chain's newest "
+                                        "link from a leftover by it. On a two-pass render this is the "
+                                        "second-pass latent: name it `_p2`."),
+                io.Boolean.Input("enabled", default=True, display_name="enabled",
+                                 tooltip="Off writes nothing."),
+            ],
+            outputs=[],
+        )
+
+    @classmethod
+    def execute(cls, latent, filename_prefix, enabled=True):
+        if not enabled:
+            return io.NodeOutput()
+        from safetensors.torch import save_file
+
+        samples = latent["samples"]
+        if samples.dim() != 5:
+            raise ValueError(f"Expected an H3 video latent [c, t, h, w] batched, got shape {tuple(samples.shape)}.")
+        if samples.shape[0] != 1:
+            raise ValueError(f"MC: Save clip latent saves one clip; got a batch of {samples.shape[0]}. "
+                             "Split the batch first: a canvas is one clip's latent.")
+        # The engine reads a single clip as [24, t, h, w].
+        tensor = samples[0]
+        folder, filename, counter, _, _ = folder_paths.get_save_image_path(
+            filename_prefix, folder_paths.get_output_directory())
+        path = Path(folder) / f"{filename}_{counter:05d}_.safetensors"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        save_file({"latent": tensor.detach().cpu().contiguous().to(torch.float32)},
+                  str(path), metadata={"format": _FORMAT})
+        logger.info("[Tela-Spark] Motion context: saved clip latent %s", path)
+        return io.NodeOutput()

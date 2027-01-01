@@ -192,7 +192,48 @@ pass-1 grid with ComfyUI's fp16 VAE, so what gets pinned is what the viewer saw.
 - The composite step is skipped: with a latent canvas there are no canvas pixels, so pasting
   decoded frames back into them would both crash on the null pointer and be wrong.
 
-**9. `kernels/attn/spark/reblock.cu` + `reblock.h` + `plan/make.cpp` — Spark's row ceiling**
+**9. `options.{h,cpp}` + `pack.{h,cpp}` + `pipeline.cpp` — `--pass1-latent-out`, `--pass2-latent-out`, `--upscaling-canvas-latent`**
+
+The mirror image of `--canvas-latent`: it reads a saved latent, so these write one. `write_latent()`
+(restored from the pre-`c459fca` patch, back next to `canvas_shape_error()`) writes a
+`[24, t, h, w]` float32 tensor as the `"latent"` key of a safetensors file, which is exactly the
+shape `--canvas-latent` reads back.
+
+| option | written | grid at 16:9 / 243 frames | size |
+|---|---|---|---|
+| `pass1-latent-out` | at the top of `run_refine`, before pass 2 is packed | `(24, 72, 48, 84)` = 1344×768 | 26.6 MB |
+| `pass2-latent-out` | after `first = std::move(second)`, i.e. the refined result | `(24, 72, 68, 120)` = 1920×1088 | 53.8 MB |
+
+They are **not interchangeable**: a latent cannot be resized, so `canvas_shape_error()` refuses a
+first-pass canvas on any other grid by name, and only `pass1-latent-out`'s file can be a
+`--canvas-latent`.
+
+**`--upscaling-canvas-latent`** is what reads the other one. In `run_refine`, pass 2's canvas is
+normally `upscale_bislerp(first.video, …)`, an enlargement of pass 1's own latent. Given the
+option, the engine overlays on that base the rows of the file wherever the mask is below 0.98.
+Those are the pinned rows, so a chain makes pass 2 continue from the previous clip's **refined**
+rows instead of a 768P enlargement of its pass 1. Two rules the code depends on:
+
+- **The caller relocates the rows.** The engine copies file row *r* onto canvas row *r* and never
+  moves a tail row into the pin window. `MC: Build Canvas` does that (`upscaling_latent_path` in,
+  `upscaling_canvas_latent_path` out). Fed the previous clip's raw `_p2`, the new clip's row 0 pins
+  that clip's first frame: measured 4.56x the natural frame step, worse than no pin.
+- **Only the pinned rows are taken.** The file's other rows are zeros, and sampling from zeros
+  renders rubble, so a fully released row keeps the bislerp base. "Released" is 0.98, not 1.0: the
+  mask is an h264 clip, so a written 255 reads back 253.
+
+Pass 2 also **keeps the canvas mask** again: `run_refine` re-reduces it onto the 2K grid instead of
+clearing it. With the mask cleared the canvas reaches pass 2 only as a weak noise blend, at a
+weight of about 0.08 under the first sigma; the mask is what makes those rows held. The log line
+`upscaling-canvas rows from the file=N of T` is the health check: 6 of 72 for a 243-frame clip with
+22 carried and the ramp on.
+
+Measured on a 5-link chain (2026-12-29) with both passes pinned to the previous clip's own latents:
+the join fell to **0.24x / 0.72x / 0.93x** of the natural frame step on the three pinned seams,
+from 2.14x / 2.34x / 4.59x with pass 1 pinned alone. Background detail across an earlier 5-clip
+chain read 7.43 / 6.75 / 5.95 / 7.96 / 7.74: no per-link decay.
+
+**10. `kernels/attn/spark/reblock.cu` + `reblock.h` + `plan/make.cpp` — Spark's row ceiling**
 
 Upstream caps the planner at `16 × 8192 = 131072` rows (`fanout × max_node_rows_unsupervised` from
 `reblock.cu`), so a 1920×1088 / 243-frame layout (`sparse_rows=146880`) fell back to dense while the
@@ -226,14 +267,14 @@ with no fallback line, at 1711 s of DiT against about 3040 s for the dense runs 
 Attention scratch at 56 heads grows from 5.9 GB at 146,880 rows to 10.8 GB at 252,960 and 20.8 GB at
 436,560.
 
-**10. `pipeline.cpp` — adaln width from the checkpoint header**
+**11. `pipeline.cpp` — adaln width from the checkpoint header**
 
 The adaln projection width is checkpoint-specific (8 for pruned/NVFP4 H3, 2688 for MiniMax-H3
 Singularity v1.3). `adaln_in_of()` reads it from the safetensors header — mmap and JSON parse, no
 tensor data touched — and every `lora::open()` call site passes
 `all_lora_linears(adaln_in_of(checkpoint))`, so a LoRA trained against either layout resolves.
 
-**11. `options.{h,cpp}` + `dit.h` + `dit_weights.cpp` + `pack.{h,cpp}` + `pipeline.cpp` — one session, two passes**
+**12. `options.{h,cpp}` + `dit.h` + `dit_weights.cpp` + `pack.{h,cpp}` + `pipeline.cpp` — one session, two passes**
 
 A 2K render used to be two engine processes: pass 1 through the ctypes worker, pass 2 through
 `tela render --request`, each loading the 21.5 GB of weights, and pass 1 decoding 768P pixels that
@@ -268,14 +309,14 @@ once:
 - **Refused, each with a clear error:** first/last frame or `pins` (encoded at the pass-1 grid),
   windowed sampling, `dwd-adapter`, remake, and a `:fold` LoRA that differs between passes.
   All but the windowed check run before anything is encoded.
-- **Motion-context chains keep their pins.** With `canvas-latent` and a `mask`, pass 2 reduces the pixel
-  mask again on the 2K grid, so the refine leaves the pinned head as pass 1 made it instead of re-imagining
-  it. The pinned rows are the raw enlargement of the 768P ones and decode with contour lines, which is why
-  the carried head is trimmed off the delivered clip; letting pass 2 refine them was measured worse (two
-  steps from denoise 0.5 re-draw the pose, the generated frames follow it, and the join at the cut loosened
-  from 21 to 34 levels). The `canvas-latent` has to be on the grid pass 1 samples (the pack's
-  MC: Build Canvas re-encodes the previous clip's delivered video there); a latent on another grid is
-  refused, never resampled.
+- **Pass 2 keeps the pins.** Pass 1 pins the carried rows through `canvas-latent` + `mask`, and
+  `run_refine` reduces the same mask onto the 2K grid instead of clearing it, so the refine holds the
+  head too; with `--upscaling-canvas-latent` (item 9) it holds the previous clip's *refined* rows.
+  Clearing the mask was tried and measured: a sharper pinned head (218 against 111) and background
+  (123 against 117) at a slightly looser join (2.11x against 1.92x the natural frame step), and the
+  join only fell below one frame step once both passes pinned the previous clip's own latents
+  (0.24x-0.93x). The `canvas-latent` still has to be on the grid pass 1 samples; a latent on another
+  grid is refused, never resampled.
 
 The log line `lora_adaln refolded 51 adaln projections (lora strength 0.8)` is the evidence that
 pass 2 runs the adaln folds at its own strength.

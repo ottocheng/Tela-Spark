@@ -230,6 +230,8 @@ PASSTHROUGH_KEYS = {
     "prompt_neg": "prompt-neg", "facefix": "facefix", "diff_diffusion": "diff-diffusion",
     "remake": "remake", "keyframe_until": "keyframe-until", "cuda_graph": "cuda-graph",
     "pins": "pins", "canvas": "canvas", "canvas_latent": "canvas-latent",
+    "pass1_latent_out": "pass1-latent-out", "pass2_latent_out": "pass2-latent-out",
+    "upscaling_canvas_latent": "upscaling-canvas-latent",
     "canvas_strength": "canvas-strength", "mask": "mask", "ref_mask": "ref-mask",
     "dwd_adapter": "dwd-adapter", "window_frames": "window-frames",
     "window_overlap": "window-overlap", "window_rope": "window-rope",
