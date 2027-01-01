@@ -170,6 +170,10 @@ name. Both are 768p distillations, so a 1088p render is slightly softer than a 7
 The fusion LoRA carries 51 `adaln_proj` modules whose `diff_b` tensors stock Tela refuses. Do not
 strip them — a partial LoRA loads, renders, and is subtly wrong.
 
+The fusion LoRA is good at 768P. Sampling straight at 2K in one pass with it leaves a *left bias* in
+the output (the owner's observation from use), which is why a 2K preset renders in two passes: see
+[Wiring a render](#wiring-a-render).
+
 ---
 
 ## Nodes
@@ -211,6 +215,10 @@ The sampler takes no width, height or frame count. Geometry comes from an
   stays at 768P), and its `upscaling`, `upscaling_width` and `upscaling_height` into the sampler's
   `upscaling`, `upscaling_width` and `upscaling_height`; the LatentUpscale bridge and the second
   sampler are then no longer needed. A 768P preset gives `upscaling` off, so it still renders one pass; a chain carries all the same, because on a one-pass render the sampler writes the clip's one latent itself.
+
+**A 2K preset always renders in two passes.** The Ref2VA turbo fusion LoRA is good at 768P; sampling
+straight at 2K in one pass with it leaves a *left bias* in the output — the owner's observation from
+use. So pass 1 samples at 768P with the LoRA, and the second pass upscales.
 
 H3 wants dimensions that are a multiple of **32** and a frame count of **`17 × n + 5`** — 5, 22, 39,
 56, 73, 90, 107, 124 … The engine refuses anything else. The bundled examples derive the frame count from a
@@ -644,7 +652,6 @@ cause, the arithmetic and the dead ends for each.
 | 6 | Spark's row ceiling raised to 524,288 rows | The reblock runs at sizes it used to refuse; a 209-frame 1080p remake (252,960 rows) now renders with Spark, at 1711 s of DiT against about 3040 s dense on a GB10. |
 | 7 | adaln width read from the checkpoint header | A LoRA trained against either adaln layout resolves. |
 | 8 | Two-pass upscaling in one engine session: options `upscaling-size`, `upscaling-knots`, `upscaling-lora`, `upscaling-cfg`; the samplers' `upscaling*` inputs; `[Pass 1]`/`[Pass 2]` log labels | Pass 2 upscales pass 1's latent and samples it in the same session, decoding once. |
-
 | 9 | `--pass1-latent-out`, `--pass2-latent-out`, `--upscaling-canvas-latent`; pass 2 keeps the canvas mask | A chain pins the previous clip's latents in both passes; the join drops below one frame step. |
 
 To build the engine without ComfyUI, use [`tela-spark-patch/build.sh`](tela-spark-patch/build.sh).
@@ -703,7 +710,6 @@ sets against the schemas, so drift there fails `pytest` even though the resync d
 | `Required input is missing: video_path` when submitting a latent-only chain | Older workflow: `video_path` was required before 28 Dec 2026. Both `video_path` and `latent_path` are optional now, so run `scripts/resync_workflows.py` on the workflow. |
 | No `_p1` file appears (`Pass 1 Latent Out` writes it), or the next clips carry nothing | Across graphs, submit clip N+1 only after clip N's `_p1` and `_p2` exist. Inside one graph, wire the sampler's `pass1_latent_path` / `pass2_latent_path` outputs into the next clip's canvas node. |
 | `pass1-latent-out=…` missing from the engine log although the sampler was set | A pack developer changed `ENGINE_PASSTHROUGH` in `backend.py`; the worker keeps its own copy of the keys in `latent_worker.py` (`PASSTHROUGH_KEYS`), and a test holds the two equal. Restart ComfyUI after either changes. |
-
 | `Upscaling Canvas Latent needs a Mask` | Pass 2 reads the canvas file wherever the mask pins, and the file's rows past the pin window are zeros: without a mask the whole 2K pass would sample from nothing. Give `MC Build Canvas` a previous clip and leave `MC Build mask` on. |
 | `The engine was asked to write … but did not` | The latent-out path names a place the engine cannot write. The error is deliberate: a missing latent would have sent the next clip out unpinned, with no other sign. |
 | A join repeats or skips about two thirds of a second | The seam cut is off for these clip lengths. Measure where the next clip's first frame sits in the earlier one and set `MC Trim . tail_frames` to drop that many. |

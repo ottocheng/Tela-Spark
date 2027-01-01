@@ -115,6 +115,30 @@ class BuildScriptSafetyTest(unittest.TestCase):
         self.assertEqual({pattern for pattern in gitignore if not pattern.endswith("/")} - registry, set())
 
 
+class ReadmeTablesTest(unittest.TestCase):
+    def test_no_readme_table_is_split_by_a_blank_line(self):
+        # A blank line between two rows ends the table on GitHub; the next row renders as literal text.
+        lines = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+        run = 0
+        for index, line in enumerate(lines):
+            if line.startswith("|"):
+                run += 1
+                continue
+            if not line.strip() and run >= 2:
+                following = next((later for later in lines[index + 1:] if later.strip()), "")
+                self.assertFalse(following.startswith("|"), f"README line {index + 1}: a table is split by a blank line")
+            run = 0
+
+
+class TwoPassNoteTest(unittest.TestCase):
+    def test_the_readme_keeps_the_owner_s_note_on_the_turbo_lora_at_2k(self):
+        # The owner's observation from use: the turbo fusion LoRA driven straight at 2K biases the
+        # output to the left. A later edit must not drop it for a one-pass 2K design.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("A 2K preset always renders in two passes", readme)
+        self.assertIn("leaves a *left bias* in the output", readme)
+
+
 class LicenceWordingTest(unittest.TestCase):
     def test_the_docs_put_the_engine_patch_under_tela_licence_not_mit(self):
         # The patch modifies Tela and quotes its source. Tela's licence is source-available and
